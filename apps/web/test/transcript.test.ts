@@ -412,6 +412,22 @@ const twoMessages = () => createSessionView({
 })
 
 describe('a page loaded before the newest one keeps every id it had', () => {
+  test('one folded process keeps the original answer slot, interactive view and later live ids', () => {
+    const view = createSessionView({ messages: [
+      { role: 'user', content: 'first', timestamp: 1 },
+      {
+        role: 'assistant', timestamp: 2, stopReason: 'stop', content: [{ type: 'text', text: 'answer' }],
+        folded: { epoch: 'live', traceEpoch: 'version', from: 5, end: 38, answer: 37, slot: 1, toolCount: 16, messageCount: 3, thoughtCount: 2, failures: 0 },
+        bangentView: { version: 2, program: 'root = Col([intro])', id: 'answer-id' },
+      },
+      { role: 'user', content: 'next', timestamp: 3 },
+    ] })
+    const blocks = blocksOf({ ...view, streaming: { role: 'assistant', timestamp: 4, content: [{ type: 'text', text: 'next answer' }], stopReason: 'pending' } }, undefined, 4)
+    expect(blocks.map(block => block.id)).toEqual(['m4', 'trace-m5', 'm37:1', 'm38', 'm39:0'])
+    expect(blocks[1]).toMatchObject({ kind: 'trace', items: [], folded: { toolCount: 16, messageCount: 3 } })
+    expect(blocks[2]).toMatchObject({ kind: 'text', text: 'answer', answerId: 'answer-id' })
+  })
+
   test('ids count from the page base, so a prepended page shifts nothing', () => {
     expect(blocksOf(twoMessages()).map((block) => block.id)).toEqual(['m0', 'm1:0'])
     expect(blocksOf(twoMessages(), undefined, 4).map((block) => block.id)).toEqual(['m4', 'm5:0'])

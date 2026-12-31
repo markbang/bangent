@@ -8,6 +8,18 @@ export const pageBytes = 64_000
 
 /** JSON bytes of the newest page a snapshot carries: what the first screen draws before reading ahead. */
 export const snapshotBytes = 32_000
+export const snapshotTurns = 16
+
+/** Many short replies can cost more to lay out than one long one. Keep earlier turns on the history cursor. */
+export function snapshotStart(messages: ReadonlyArray<AgentMessage>, compact: boolean): number {
+  const start = pageStart(messages, messages.length, snapshotBytes, compact)
+  if (!compact) {return start}
+  let turns = 0
+  for (let i = messages.length - 1; i > start; i--) {
+    if (messages[i].role === 'user' && ++turns === snapshotTurns) {return i}
+  }
+  return start
+}
 
 const bytesOf = (message: unknown) => JSON.stringify(message).length
 const summaryPageMessages = 64
@@ -185,14 +197,14 @@ export function summaryPageAfter(messages: ReadonlyArray<AgentMessage>, start: n
  * never between a tool call and its result. It includes the message that crosses the budget, so the conversation below a
  * restored position is never a few short rows before a long one.
  */
-export function pageEnd(messages: ReadonlyArray<AgentMessage>, start: number, budget = pageBytes, compact = false): number {
+export function pageEnd(messages: ReadonlyArray<AgentMessage>, start: number, budget = pageBytes, compact = false, limit = messages.length): number {
   let end = start
   let bytes = 0
-  while (end < messages.length && bytes < budget) {
+  while (end < limit && bytes < budget) {
     bytes += bytesOf(compact ? compactMessage(messages[end]) : messages[end])
     end++
   }
-  while (end < messages.length && messages[end].role === 'toolResult') {end++}
+  while (end < limit && messages[end].role === 'toolResult') {end++}
   return end
 }
 

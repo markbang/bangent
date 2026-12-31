@@ -1,4 +1,4 @@
-import { ApiError, applyRecord, createSessionView, formatCursor, parseCursor } from '@bangent/sdk';
+import { ApiError, applyRecord, createSessionView, formatCursor, messageCount, parseCursor } from '@bangent/sdk';
 import type { SessionSnapshot, SessionView } from '@bangent/sdk';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -8,7 +8,7 @@ import { warn } from '../warn'
 import { useFirstMemory } from './use-submissions'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
 import { combineAbortSignals } from './combine-abort-signals'
-import { readCompactPage } from './reading-position'
+import { pagePrefix, readCompactPage } from './reading-position'
 import type { ReadingPage } from './reading-position'
 
 export type SessionLoad =
@@ -35,7 +35,31 @@ const idleLoad: SessionLoad = { status: 'loading' }
 /** A visited transcript outlives the page that showed it; a snapshot replaces it on the next visit. */
 type Transcript = { view: SessionView; base: number; traceEpoch: string }
 const history = new Map<string, Transcript & { draft: string; owner: string; sameLogin: () => boolean }>()
-if (typeof window !== 'undefined') {window.addEventListener(loginEnded, () => history.clear())}
+
+type Opening = { id: string; request: AbortController; first: Promise<SessionSnapshot | undefined> }
+let opening: Opening | undefined
+
+function cancelOpening() {
+  opening?.request.abort()
+  opening = undefined
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(loginEnded, () => {
+    cancelOpening()
+    history.clear()
+  })
+}
+
+/** One handoff across the route change, never a cache of snapshots for future visits. */
+export function prepareSession(id: string) {
+  cancelOpening()
+  const request = new AbortController()
+  const first = api.sessions.get(id, { compact: true, openUI: 2, folded: true, signal: request.signal }).catch(() => undefined)
+  opening = { id, request, first }
+  // A cancelled navigation may never mount the destination.
+  window.setTimeout(() => {if (opening?.request === request) {cancelOpening()}}, 5000)
+}
 
 /** The Pi message index a history cursor names; `null` means the whole transcript is loaded. */
 const startOf = (cursor: string | null) => (cursor === null ? 0 : (parseCursor(cursor)?.seq ?? 0))
@@ -134,7 +158,7 @@ export function createSessionSync(options: {
     const early = first
     first = undefined
     try {
-      next = (early && await early) ?? await client.get(options.sessionId, { compact: true, openUI: 2, signal: options.signal })
+      next = (early && await early) ?? await client.get(options.sessionId, { compact: true, openUI: 2, folded: true, signal: options.signal })
     } catch (error) {
       if (error instanceof ApiError && (error.status === 404 || (!snapshot && error.status === 400))) {
         markMissing()
@@ -144,13 +168,13 @@ export function createSessionSync(options: {
     }
     if (!live()) {return false}
     const nextBase = startOf(next.history.before)
-    const end = base + view.messages.length
+    const end = base + messageCount(view.messages)
     // A known revision is append-only. Join only windows that meet; never assign indices across a missing interval.
     const keep = recovering && Boolean(traceEpoch) && traceEpoch === next.traceEpoch &&
-      nextBase <= end && end <= nextBase + next.view.messages.length
+      base <= nextBase && nextBase <= end && end <= nextBase + messageCount(next.view.messages)
     if (keep) {
-      const suffix = next.view.messages.slice(end - nextBase)
-      view = { ...next.view, messages: suffix.length > 0 ? [...view.messages, ...suffix] : view.messages }
+      const prefix = pagePrefix(view.messages, nextBase - base)
+      view = { ...next.view, messages: [...prefix, ...next.view.messages] }
     } else {
       view = next.view
       base = nextBase
@@ -228,10 +252,10 @@ export function createSessionSync(options: {
     const end = restored?.base ?? base
     if (end <= 0 || end > base) {return}
     return readPage(revision, (epoch) => readCompactPage(client, options.sessionId, revision, { epoch, seq: end }, options.signal), (page, epoch) => {
-      if (restored && restored.base + restored.messages.length < base) {
+      if (restored && restored.base + messageCount(restored.messages) < base) {
         return { kind: 'restored', page: { base: page.base, messages: [...page.messages, ...restored.messages] } }
       }
-      const joined = restored ? restored.messages.slice(0, base - restored.base) : []
+      const joined = restored ? pagePrefix(restored.messages, base - restored.base) : []
       view = { ...view, messages: [...page.messages, ...joined, ...view.messages] }
       base = page.base
       before = base === 0 ? null : formatCursor({ epoch, seq: base })
@@ -241,10 +265,10 @@ export function createSessionSync(options: {
   }
 
   const loadLater: SessionSyncController['loadLater'] = async (revision, restored) => {
-    const from = restored.base + restored.messages.length
+    const from = restored.base + messageCount(restored.messages)
     if (from >= base) {return}
     return readPage(revision, async (epoch) => {
-      const page = await client.historyAfter(options.sessionId, formatCursor({ epoch, seq: from }), { compact: true, openUI: 2, traceEpoch: revision, signal: options.signal })
+      const page = await client.historyAfter(options.sessionId, formatCursor({ epoch, seq: from }), { compact: true, openUI: 2, folded: true, traceEpoch: revision, signal: options.signal })
       return page.messages.length > 0 ? page : undefined
     }, (page) => ({ kind: 'restored', page: { base: restored.base, messages: [...restored.messages, ...page.messages] } }))
   }
@@ -335,10 +359,13 @@ export function useSession(sessionId: string | undefined, { owner, onMoved, onDe
     let ended = false
     const end = () => {ended = true}
     window.addEventListener(loginEnded, end)
-    const abort = new AbortController()
+    const early = opening?.id === sessionId && sameLogin() ? opening : undefined
+    if (early) {opening = undefined}
+    const abort = early?.request ?? new AbortController()
     let frame = 0
     const controller = createSessionSync({
       sessionId,
+      first: early?.first,
       signal: abort.signal,
       isLive: () => active.current?.controller === controller,
       onLoad: (load) => {

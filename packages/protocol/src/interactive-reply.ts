@@ -52,6 +52,17 @@ export function interactiveAnswer(text: string, atEnd = true, continuation = '',
   return before.trimEnd()
 }
 
+// A v2 marker may occupy its own (now empty) text slot. Keep the visible answer and split code contiguous.
+export function replyRuns(message: AssistantMessage, legacy = message.interactiveReply) {
+  if (legacy) {return interactiveParts(message.content)}
+  if ((!message.bangentView && message.interactiveReply !== false) || message.content.length < 2) {return undefined}
+  const parts = message.content.flatMap((part, index) => part.type === 'text' ? [{ index, text: part.text }] : [])
+  if (parts.length < 2 || message.content.some(part => part.type === 'toolCall')) {return undefined}
+  const text = parts.map(part => part.text).join('')
+  if (!message.bangentView && !/```|~~~/.test(text)) {return undefined}
+  return [{ first: parts[0].index, last: parts.at(-1)?.index ?? parts[0].index, text }]
+}
+
 type TextRun = { first: number; last: number; text: string }
 
 /** Only a fence that is still open or splits its opening ticks continues into the next slot. */

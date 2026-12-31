@@ -1,4 +1,4 @@
-import { deliver } from '@bangent/sdk'
+import { deliver, messageCount } from '@bangent/sdk'
 import type { AnswerEdit, MemoryPage, PromptAnswer, SessionSummary } from '@bangent/sdk'
 import { useRouter } from '@tanstack/react-router'
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -118,7 +118,7 @@ export function useSubmissions(session: string | undefined, load: SessionLoad, h
   const view = ready ? load.view : undefined
   const refresh = ready && load.snapshot.cursor === null ? reload : undefined
   const receipts = view?.promptReceipts
-  const end = ready && load.view.currentAnswer ? load.base + load.view.messages.length : undefined
+  const end = ready && load.view.currentAnswer ? load.base + messageCount(load.view.messages) : undefined
   const idleEnd = !view?.running && !view?.awaitingResponse ? end : undefined
   const waiting = view?.awaitingResponse
   const refreshing = ready && load.reconnecting

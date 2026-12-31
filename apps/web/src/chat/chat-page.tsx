@@ -49,7 +49,7 @@ import { ThemeToggle, themeActionLabel, useTheme } from './theme-toggle'
 import { CommandMenu } from './commands'
 import type { ChatCommand } from './commands'
 import { observeResultEnd, watchResult } from './session-attention'
-import { useSession } from './use-session'
+import { prepareSession, useSession } from './use-session'
 import type { SessionLoad } from './use-session'
 import { HistoryEdge, HistoryEdgeSpace } from './history-edge'
 import { useTranscriptWindow } from './use-transcript-window'
@@ -620,6 +620,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     if (id !== activeId) {
       memory.leave()
       draftSave.flush()
+      prepareSession(id)
       void goTo(id)
     }
     setSheetOpen(false)

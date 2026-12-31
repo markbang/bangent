@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { createSessionView, messageCount } from '@bangent/protocol'
 import type { AgentMessage, AssistantMessage, ToolResultMessage } from '@bangent/protocol'
-import { compactMessage, pageStart } from '../src/sessions/transcript-page'
+import { foldedPage } from '../src/sessions/folded-page'
+import { compactMessage, compactPage, pageStart, snapshotStart } from '../src/sessions/transcript-page'
 
 const user = (text: string): AgentMessage => ({ role: 'user', content: text, timestamp: 0 })
 
@@ -19,6 +21,49 @@ describe('one page of a transcript', () => {
     expect(pageStart(messages, 3, 900)).toBe(1)
     expect(pageStart(messages, 3, 400)).toBe(2)
     expect(pageStart(messages, 3, 1)).toBe(2)
+  })
+
+  test('compact entry bounds short turns without splitting calls or limiting history', () => {
+    const messages = Array.from({ length: 40 }, (_, i) => [user(`${i}`), call(`${i}`), result(`${i}`)]).flat()
+    const start = snapshotStart(messages, true)
+    expect(messages[start]).toEqual(user('24'))
+    expect(pageStart(messages, start, undefined, true)).toBe(0)
+    expect(snapshotStart(messages, false)).toBe(0)
+  })
+
+  test('a hundred tool rounds cost one summary, with the answer, original slot and usage intact', () => {
+    const usage = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
+    const messages: Array<AgentMessage> = [user('question')]
+    for (let at = 0; at < 100; at++) {
+      const tool = call(String(at))
+      tool.usage = usage
+      tool.content.unshift({ type: 'thinking', thinking: 'hidden thought' }, { type: 'text', text: 'hidden'.repeat(1000) })
+      messages.push(tool, result(String(at)))
+    }
+    messages.push({ role: 'assistant', timestamp: 1, usage, stopReason: 'stop', content: [
+      { type: 'thinking', thinking: 'last thought' }, { type: 'text', text: 'answer' },
+    ] })
+    const view = createSessionView({ messages })
+    const source = { view, epoch: 'host', traceEpoch: 'revision', readPage: (v: typeof view, start: number, end: number) => compactPage(v.messages, start, end) }
+    const page = foldedPage(source, 'snapshot', messages.length)
+    expect(page.start).toBe(0)
+    expect(page.messages).toHaveLength(2)
+    expect(messageCount(page.messages)).toBe(messages.length)
+    expect(page.messages[1]).toMatchObject({
+      folded: { toolCount: 100, thoughtCount: 101, messageCount: 100, failures: 0, answer: 201, slot: 1 },
+      content: [{ type: 'text', text: 'answer' }], usage: { totalTokens: 303, output: 202 },
+    })
+    expect(JSON.stringify(page.messages).length).toBeLessThan(1000)
+    expect(usage.totalTokens).toBe(3)
+  })
+
+  test('a running batch retains the calls needed by live events, not earlier work', () => {
+    const messages = [user('question'), call('old'), result('old'), call('running')]
+    const view = { ...createSessionView({ messages }), running: true }
+    const page = foldedPage({ view, epoch: 'host', traceEpoch: 'revision', readPage: (v, start, end) => compactPage(v.messages, start, end) }, 'snapshot', messages.length)
+    expect(page.messages[1]).toMatchObject({ folded: { toolCount: 1, failures: 0 }, content: [] })
+    expect(page.messages[2]).toEqual(call('running'))
+    expect(messageCount(page.messages)).toBe(4)
   })
 
   test('always holds one message, however large', () => {

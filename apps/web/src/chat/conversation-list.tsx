@@ -1,4 +1,4 @@
-import { Button, Icon, IconButton, Menu, Popover, Spinner, TextInput } from '@bangent/ui'
+import { Button, Icon, IconButton, Menu, Popover, Spinner, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, focus, motion, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import { create, props, when } from '@stylexjs/stylex'
@@ -197,12 +197,18 @@ const styles = create({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  session: {
+  expanded: {
     flexDirection: 'column',
     alignItems: 'stretch',
     gap: 0,
   },
   pressed: { backgroundColor: color.surfacePressed },
+  unread: {
+    width: size.dot,
+    height: size.dot,
+    borderRadius: radius.pill,
+    backgroundColor: { default: color.iris, '@media (forced-colors: active)': 'ButtonText' },
+  },
   attention: { color: color.iris },
   failure: { color: color.bad },
   statusLabel: {
@@ -253,9 +259,9 @@ const styles = create({
     color: color.ink3,
   },
   timeIdle: {
-    opacity: 0,
-    [when.ancestor(':hover')]: { opacity: 1 },
-    [when.ancestor(':focus-visible')]: { opacity: 1 },
+    display: 'none',
+    [when.ancestor(':hover')]: { display: 'inline-flex' },
+    [when.ancestor(':focus-visible')]: { display: 'inline-flex' },
   },
   live: { color: color.iris, display: 'inline-flex' },
   more: {
@@ -527,7 +533,7 @@ export function ConversationList({
     const current = session.id === activeId
     const selection = current && [railStyles.current, sheet && styles.currentInSheet]
     const project = labelled ? projectName(session.project) : undefined
-    const time = !pending && session.hasMessages ? sessionTimePresentation(session.updatedAt, now, t, locale) : undefined
+    const time = !pending && session.hasMessages && (current || !status) ? sessionTimePresentation(session.updatedAt, now, t, locale) : undefined
     const rowButton = (
       <Button
         block
@@ -536,8 +542,9 @@ export function ConversationList({
         data-chat-navigation=""
         data-archived={isArchivedRow ? 'true' : undefined}
         title={project ? `${label} — ${project}` : label}
+        aria-description={current ? undefined : project}
         aria-current={current ? 'page' : undefined}
-        style={[railStyles.item, styles.row, styles.session, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, selection, pressed === session.id && styles.pressed]}
+        style={[railStyles.item, styles.row, current && styles.expanded, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, selection, pressed === session.id && styles.pressed]}
         onPointerDown={(event) => {
           if (event.isPrimary && event.pointerType === 'touch') {setPressed(session.id)}
         }}
@@ -553,16 +560,18 @@ export function ConversationList({
         onKeyDown={(event) => onRowKeyDown(event, session)}
       >
         <span {...props(styles.title, current && styles.currentTitle, !pending && !session.hasMessages && styles.placeholder)}>{label}</span>
-        {status || pending || project || time ? (
-          <span {...props(styles.meta)}>
-            {project ? <span data-testid="session-project" {...props(styles.project)}>{project}</span> : null}
-            {status && status !== 'running' ? <span {...props(styles.statusLabel, status === 'error' ? styles.failure : styles.attention)}>
+        {status || pending || (current && project) || time ? (
+          <span {...props(styles.meta, !current && time && styles.timeIdle)}>
+            {current && project ? <span data-testid="session-project" {...props(styles.project)}>{project}</span> : null}
+            {status === 'reply' && !current ? <span title={t('nav.reply')} {...props(styles.unread)}>
+              <span {...props(visuallyHidden.root)}>{t('nav.reply')}</span>
+            </span> : status && status !== 'running' ? <span {...props(styles.statusLabel, status === 'error' ? styles.failure : styles.attention)}>
               {t(`nav.${status}`)}
             </span> : pending ? <span {...props(styles.statusLabel)}>
               {t('nav.unconfirmed')}{pendingIds.length > 1 ? ` ${pendingIds.indexOf(session.id) + 1}` : ''}
             </span> : null}
             {time ? (
-              <span data-testid="session-time" title={time.title} {...props(styles.time, !current && styles.timeIdle)}>
+              <span data-testid="session-time" title={time.title} {...props(styles.time)}>
                 {time.label}
               </span>
             ) : null}

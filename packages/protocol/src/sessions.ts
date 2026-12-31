@@ -110,7 +110,7 @@ export type SessionSnapshot = {
 export type SessionHistory = { messages: Array<AgentMessage>; before: string | null }
 
 /** The page that starts at an `?after=` cursor; `after` continues it, and is `null` once the page reaches the newest message. */
-export type SessionHistoryAfter = { messages: Array<AgentMessage>; after: string | null }
+export type SessionHistoryAfter = { messages: Array<AgentMessage>; after: string | null; start?: number }
 
 /** `trace=summary` keeps Pi message positions and visible text, but replaces folded tool/thinking spans. */
 export type TraceSummaryContent = {

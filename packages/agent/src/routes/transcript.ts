@@ -1,10 +1,11 @@
-import { answerReaderHeader, createSessionView, formatCursor, parseCursor, parseViewProgram, richViewsHeader } from '@bangent/protocol';
+import { answerReaderHeader, createSessionView, foldedTranscript, formatCursor, parseCursor, parseViewProgram, richViewsHeader } from '@bangent/protocol';
 import type { AgentMessage, CurrentAnswer, SessionHistory, SessionHistoryAfter, SessionRecord, SessionSnapshot, SessionView, TraceHistory, TraceHistoryAfter, TraceSnapshot, ViewCapability } from '@bangent/protocol';
 import { streamSSE } from 'hono/streaming'
 import type { Context } from 'hono'
 import { emptyAnswer, readableRecord, readableReply, readableStreaming } from '../sessions/readable-reply'
 import type { ReplyNotice } from '../sessions/readable-reply'
-import { compactPage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryPageAfter, summaryView, traceDetails } from '../sessions/transcript-page'
+import { foldedPage } from '../sessions/folded-page'
+import { compactPage, lightRecord, pageBytes, pageEnd, pageStart, snapshotStart, summaryPage, summaryPageAfter, summaryView, traceDetails } from '../sessions/transcript-page'
 import { createTranscriptSearch, parseSearch, searchBodyBytes } from '../sessions/transcript-search'
 import { ApiError, readJson } from '@bangent/internal/http'
 import { listNoticeFor } from '../pi/printed-program'
@@ -65,6 +66,24 @@ function projectRecord(record: SessionRecord, session: SessionView, views: Views
   }
 }
 
+function compactTools(tools: SessionView['tools'], page: Array<AgentMessage>, folded: boolean) {
+  if (!Object.keys(tools).length) {return tools}
+  const saved = new Set<string>()
+  const visible = new Set<string>()
+  for (const entry of page) {
+    if (entry.role === 'toolResult') {saved.add(entry.toolCallId)}
+    if (folded && entry.role === 'assistant') {
+      for (const part of entry.content) {if (part.type === 'toolCall') {visible.add(part.id)}}
+    }
+  }
+  // Unsaved live results must survive a reconnect. Saved results load from their own disclosure.
+  return Object.fromEntries(Object.entries(tools)
+    .filter(([id, run]) => !folded || visible.has(id) || run.running)
+    .map(([id, run]) => [id, saved.has(id) ? {
+      toolCallId: run.toolCallId, toolName: run.toolName, args: undefined, running: run.running, durationMs: run.durationMs,
+    } : run]))
+}
+
 function presentation(c: Context) {
   c.header('cache-control', 'private, no-store')
   const params = new URL(c.req.url).searchParams
@@ -93,7 +112,8 @@ function presentation(c: Context) {
     const page = compact ? compactPage(messages, start, end, plain ? notice() : undefined) : messages.slice(start, end)
     return page.map(message => projectView(message, session, views, notice, compact))
   }
-  return { summary, compact, notice, plain, views, readPage } as const
+  const folded = capable && !summary && c.req.header('accept') === foldedTranscript
+  return { summary, compact, notice, plain, views, readPage, folded } as const
 }
 
 export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLimit }: RouteDeps, { summary, rowOf, ensure, hostOf, liveOf }: SessionAccess) {
@@ -102,7 +122,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
 
   app.get('/api/sessions/:id', async (c) => {
     const row = rowOf(c)
-    const { summary: light, compact, plain, notice, readPage, views } = presentation(c)
+    const { summary: light, compact, plain, notice, readPage, views, folded } = presentation(c)
     const base = { session: { ...summary(row), cwd: row.cwd }, draft: row.draft }
     const empty = { ...base, view: createSessionView(), cursor: null, history: { before: null } }
     const question = hosts.get(row.id) ? undefined : await trust.question(row.cwd)
@@ -121,9 +141,9 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
           traceEpoch: live.transcriptEpoch,
         } satisfies TraceSnapshot)
       }
-      const start = pageStart(messages, messages.length, snapshotBytes, compact)
-      const page = readPage(live.view, start, messages.length)
-      const saved = compact ? new Set(page.flatMap((entry) => entry.role === 'toolResult' ? [entry.toolCallId] : [])) : undefined
+      const outer = folded ? foldedPage({ view: live.view, epoch: live.epoch, traceEpoch: live.transcriptEpoch, readPage }, 'snapshot', messages.length) : undefined
+      const start = outer?.start ?? snapshotStart(messages, compact)
+      const page = outer?.messages ?? readPage(live.view, start, messages.length)
       return c.json({
         ...base,
         view: {
@@ -132,10 +152,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
           streaming: plain ? readableStreaming(live.view) : live.view.streaming,
           resultId,
           messages: page,
-          // Keep unsaved live results; saved calls already have a deferred result in the transcript.
-          tools: saved ? Object.fromEntries(Object.entries(tools).map(([id, run]) => [id, saved.has(id) ? {
-            toolCallId: run.toolCallId, toolName: run.toolName, args: undefined, running: run.running, durationMs: run.durationMs,
-          } : run])) : tools,
+          tools: compact ? compactTools(tools, page, folded) : tools,
         },
         cursor: live.cursor,
         history: { before: beforeCursor(live.epoch, start) },
@@ -179,7 +196,15 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
     const live = traceEpoch === undefined ? await ensure(c, row) : liveOf(row)
     if (!live || (traceEpoch !== undefined && traceEpoch !== live.transcriptEpoch)) {throw staleTranscript()}
     const { messages } = live.view
-    const { summary, compact, notice, readPage } = presentation(c)
+    const { summary, compact, notice, readPage, folded } = presentation(c)
+    if (folded) {
+      if (cursor.epoch !== live.epoch || cursor.seq > messages.length) {throw staleTranscript()}
+      const source = { view: live.view, epoch: live.epoch, traceEpoch: live.transcriptEpoch, readPage }
+      const page = foldedPage(source, rawAfter === undefined ? 'before' : 'after', cursor.seq)
+      if (rawAfter === undefined) {return c.json({ messages: page.messages, before: beforeCursor(live.epoch, page.start) } satisfies SessionHistory)}
+      const after = page.end < messages.length ? formatCursor({ epoch: live.epoch, seq: page.end }) : null
+      return c.json({ messages: page.messages, start: page.start, after } satisfies SessionHistoryAfter)
+    }
     if (rawAfter !== undefined) {
       if (summary) {
         if (cursor.epoch !== live.transcriptEpoch || cursor.seq > messages.length) {throw staleTranscript()}
@@ -188,9 +213,11 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
         return c.json({ messages: page.messages, after } satisfies TraceHistoryAfter)
       }
       if (cursor.epoch !== live.epoch || cursor.seq > messages.length) {throw staleTranscript()}
-      const end = pageEnd(messages, cursor.seq, pageBytes, compact)
+      const limit = Number(c.req.query('end') ?? messages.length)
+      if (!Number.isSafeInteger(limit) || limit < cursor.seq || limit > messages.length) {throw staleTranscript()}
+      const end = pageEnd(messages, cursor.seq, pageBytes, compact, limit)
       const page = readPage(live.view, cursor.seq, end)
-      return c.json({ messages: page, after: end < messages.length ? formatCursor({ epoch: live.epoch, seq: end }) : null } satisfies SessionHistoryAfter)
+      return c.json({ messages: page, after: end < limit ? formatCursor({ epoch: live.epoch, seq: end }) : null } satisfies SessionHistoryAfter)
     }
     const epoch = summary ? live.transcriptEpoch : live.epoch
     if (cursor.epoch !== epoch || cursor.seq > messages.length) {throw staleTranscript()}

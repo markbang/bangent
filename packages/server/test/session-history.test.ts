@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { formatCursor, parseCursor, paths } from '@bangent/protocol'
+import { foldedTranscript, formatCursor, messageCount, parseCursor, paths } from '@bangent/protocol'
 import type { JsonObject, SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceDetails, TraceHistory, TraceHistoryAfter, TraceSnapshot } from '@bangent/protocol'
 import { boot, cleanup, follow, frames, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
@@ -113,6 +113,46 @@ describe('a long transcript arrives a page at a time', () => {
     const server = await start()
     const id = await server.session()
     expect((await server.snapshot(id)).history.before).toBeNull()
+  }, 30_000)
+
+  test('a folded Web page omits the process and lets its reader request exactly one turn', async () => {
+    const server = await start()
+    const id = await server.session()
+    const url = paths.session(id)
+    for (const prompt of ['[[bash: echo detail && exit 1]]', 'later [[echo]]']) {
+      const from = await server.snapshot(id)
+      await server.prompt(id, prompt)
+      await follow(server, id, settled, { from })
+    }
+    const headers = { accept: foldedTranscript }
+    const snapshot = await server.request('GET', `${url}?compact=1&openui=2`, undefined, headers)
+    const wire = await snapshot.text()
+    expect(wire).not.toContain('Running the command.')
+    expect(wire).not.toContain('toolCallId')
+    expect(wire).not.toContain('toolsAdded')
+    const { view }: SessionSnapshot = JSON.parse(wire)
+    const reply = view.messages.find(message => message.role === 'assistant')
+    if (reply?.role !== 'assistant' || !reply.folded) {throw new Error('Missing folded process')}
+    expect(reply.content).toMatchObject([{ type: 'text', text: expect.stringContaining('Tool said:') }])
+    expect(reply.folded).toMatchObject({ messageCount: 1, toolCount: 1, failures: 1 })
+    const { from, end, epoch, traceEpoch } = reply.folded
+    const cursor = (seq: number) => encodeURIComponent(formatCursor({ epoch, seq }))
+    const history = `${url}/history?compact=1&openui=2`
+    const before = await server.request('GET', `${history}&before=${cursor(end)}`, undefined, headers)
+    const page: SessionHistory = await before.json()
+    expect(messageCount(page.messages)).toBe(end)
+    expect(page.messages.at(-1)).toEqual(reply)
+    const restored = await server.request('GET', `${history}&after=${cursor(end - 1)}`, undefined, headers)
+    const forward: SessionHistoryAfter = await restored.json()
+    expect(forward.start).toBe(from)
+    expect(forward.messages[0]).toEqual(reply)
+    const range = `${history}&after=${cursor(from)}&end=${end}`
+    const detail = await server.call<SessionHistoryAfter>('GET', `${range}&traceEpoch=${traceEpoch}`)
+    expect(detail.body.after).toBeNull()
+    expect(detail.body.messages).toHaveLength(end - from)
+    expect(JSON.stringify(detail.body.messages)).toContain('Running the command.')
+    expect(detail.body.messages.find(message => message.role === 'toolResult')).toMatchObject({ outputDeferred: true, content: [] })
+    expect((await server.request('GET', `${range}&traceEpoch=stale`)).status).toBe(409)
   }, 30_000)
 
   test('compact history keeps the tool status and loads the original output from its own session', async () => {

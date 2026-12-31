@@ -1,4 +1,4 @@
-import { ApiError } from '@bangent/sdk';
+import { ApiError, messageCount } from '@bangent/sdk';
 import type { DirectoryList, ImageContent } from '@bangent/sdk';
 import { Button, focusRing, Icon, IconButton, TextInput } from '@bangent/ui'
 import { border, breakpoint, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
@@ -258,7 +258,7 @@ function FileView({ scope, session, target, back, close, mobile, heading, refere
   const [natural, setNatural] = useState(false)
   const label = 'path' in target ? target.path : target.label
   const nameStart = 'path' in target ? label.lastIndexOf('/') + 1 : 0
-  const end = session ? session.base + session.messages.length : 0
+  const end = session ? session.base + messageCount(session.messages) : 0
   const [{ target: previous, end: from, revision }, setRequest] = useState({ target, end, revision: 0 })
   if (previous !== target) {
     setRequest({ target, end, revision: 0 })

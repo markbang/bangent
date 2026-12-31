@@ -1,4 +1,4 @@
-import { encodeMemoryProject, memoryPageHeader, memoryProjectHeader, paths, richViewsHeader } from '@bangent/protocol';
+import { encodeMemoryProject, foldedTranscript, memoryPageHeader, memoryProjectHeader, paths, richViewsHeader } from '@bangent/protocol';
 import type { AnswerAction, CurrentAnswer, FirstMemoryFrame, FollowUpAction, FollowUpsAnswer, Workbench } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
 import type { MemoryPage } from './first-memory'
@@ -38,9 +38,10 @@ type TranscriptOptions = CallOptions & {
   /** On compact reads, true opts into v1 only; 2 accepts both v1 and v2. */
   openUI?: boolean | 2
 }
-type HistoryOptions = TranscriptOptions & { traceEpoch?: string }
+type PageOptions = TranscriptOptions & { folded?: boolean }
+type HistoryOptions = PageOptions & { traceEpoch?: string; end?: number }
 
-function transcriptQuery({ compact, openUI, traceEpoch, collections }: HistoryOptions & Pick<ClientOptions, 'collections'>, page?: { before: string } | { after: string }): string {
+function transcriptQuery({ compact, openUI, traceEpoch, collections, end }: HistoryOptions & Pick<ClientOptions, 'collections'>, page?: { before: string } | { after: string }): string {
   const query = new URLSearchParams(page)
   if (compact) {
     query.set('compact', '1')
@@ -48,6 +49,7 @@ function transcriptQuery({ compact, openUI, traceEpoch, collections }: HistoryOp
     if (openUI === 2 && collections) {query.set('collections', '1')}
   }
   if (traceEpoch !== undefined) {query.set('traceEpoch', traceEpoch)}
+  if (end !== undefined) {query.set('end', String(end))}
   return query.size === 0 ? '' : `?${query}`
 }
 
@@ -137,6 +139,10 @@ export function createClient({ baseUrl = '', collections: lists, richViews, fetc
     return { ...init, headers }
   }
 
+  function pageRequest({ compact, openUI, folded, signal, keepalive }: PageOptions): RequestInit {
+    return declareViews({ signal, keepalive, ...(folded && { headers: { accept: foldedTranscript } }) }, !!compact && openUI === 2)
+  }
+
   const submission = (body: PromptBody) => declareViews(promptRequest(body), body.answerEdit !== undefined)
 
   async function call(path: string, init: RequestInit = {}): Promise<Response> {
@@ -218,14 +224,14 @@ export function createClient({ baseUrl = '', collections: lists, richViews, fetc
       },
       create: async (body: CreateSessionBody = {}): Promise<SessionSummary> => (await read<SessionAnswer>(paths.sessions, jsonBody('POST', body))).session,
       /** The session's view and the cursor to follow it from; starts its Pi unless the project's trust is undecided. */
-      get: (sessionId: string, { compact, openUI, ...options }: TranscriptOptions = {}) =>
-        read<SessionSnapshot>(`${paths.session(sessionId)}${transcriptQuery({ compact, openUI, collections })}`, declareViews(options, !!compact && openUI === 2)),
+      get: (sessionId: string, options: PageOptions = {}) =>
+        read<SessionSnapshot>(`${paths.session(sessionId)}${transcriptQuery({ ...options, collections })}`, pageRequest(options)),
       /** The page before `before`; `traceEpoch` pins it to the transcript revision of the originating read. */
-      history: (sessionId: string, before: string, { compact, openUI, traceEpoch, ...options }: HistoryOptions = {}) =>
-        read<SessionHistory>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch, collections }, { before })}`, declareViews(options, !!compact && openUI === 2)),
+      history: (sessionId: string, before: string, options: HistoryOptions = {}) =>
+        read<SessionHistory>(`${paths.history(sessionId)}${transcriptQuery({ ...options, collections }, { before })}`, pageRequest(options)),
       /** The page from `after` onwards: what a reader scrolling down from a restored position reads next. */
-      historyAfter: (sessionId: string, after: string, { compact, openUI, traceEpoch, ...options }: HistoryOptions = {}) =>
-        read<SessionHistoryAfter>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch, collections }, { after })}`, declareViews(options, !!compact && openUI === 2)),
+      historyAfter: (sessionId: string, after: string, options: HistoryOptions = {}) =>
+        read<SessionHistoryAfter>(`${paths.history(sessionId)}${transcriptQuery({ ...options, collections }, { after })}`, pageRequest(options)),
       search: (sessionId: string, body: SessionSearchBody, options?: CallOptions) =>
         read<SessionSearchAnswer>(paths.search(sessionId), jsonBody('POST', body, options)),
       /** Only on explicit request. Display as inert text, never as part of the conversation. */

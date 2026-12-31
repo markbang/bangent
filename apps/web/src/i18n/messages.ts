@@ -349,6 +349,7 @@ const en = {
 
   'trace.reviewEdit': 'Review edit',
   'trace.earlierEdits': 'Earlier edits ({count})',
+  'trace.detailsUnavailable': 'Could not load the steps for this reply.',
   'trace.outputUnavailable': 'Could not load tool output.',
   'transcript.error': 'The model returned an error.',
   'transcript.defaultExpired': 'This confirmation expired because the project default changed or was removed. This request made no changes.',
@@ -866,6 +867,7 @@ const zh: Record<MessageKey, string> = {
 
   'trace.reviewEdit': '查看编辑结果',
   'trace.earlierEdits': '更早的编辑（{count}）',
+  'trace.detailsUnavailable': '无法加载这条回复的执行过程。',
   'trace.outputUnavailable': '无法加载工具输出。',
   'transcript.error': '模型返回了错误。',
   'transcript.defaultExpired': '这条项目偏好已更改或移除，确认已失效。本次未修改。',

@@ -224,6 +224,14 @@ test('on session reload, tool output only loads when its row opens and can be re
   const id = await sessionReady(page)
   await expect(lastAssistantText(page)).toHaveText('Tool said: deferred detail')
   let requests = 0
+  let traces = 0
+  await page.route(`**/api/sessions/${id}/history?*`, async (route) => {
+    if (new URL(route.request().url()).searchParams.has('end')) {
+      traces++
+      if (traces === 1) {return route.abort()}
+    }
+    await route.continue()
+  })
   await page.route(`**/api/sessions/${id}/tool-result?*`, async (route) => {
     requests++
     if (requests === 1) {await route.abort()}
@@ -232,11 +240,17 @@ test('on session reload, tool output only loads when its row opens and can be re
   await page.reload()
   await expect(lastAssistantText(page)).toHaveText('Tool said: deferred detail')
   const summary = page.getByTestId('tool-summary').last()
-  await expect(summary).toBeVisible()
+  await expect(summary).toContainText('1 tool call, 1 message')
+  expect(traces).toBe(0)
   expect(requests).toBe(0)
+  await summary.click()
+  await page.getByTestId('tool-panel').getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByTestId('message-step')).toContainText('Running the command.')
+  await summary.click()
   await summary.click()
   const row = page.getByTestId('tool-step-trigger').last()
   await expect(row).toBeVisible()
+  expect(traces).toBe(2)
   expect(requests).toBe(0)
   await row.click()
   const panel = page.getByTestId('tool-step-panel').last()
@@ -1542,15 +1556,17 @@ test('reading a new result keeps its title and the next target in place without 
     next: await neighbour.boundingBox(),
     title: await target.getByText(title, { exact: true }).evaluate((node) => ({ width: node.clientWidth, text: node.scrollWidth })),
   })
-  const before = await measure()
-  expect(before.title.text).toBe(before.title.width)
+  const idle = await measure()
+  expect(idle.title.text).toBe(idle.title.width)
   const snapshot = await holdSnapshot(page, id)
+  let before: Awaited<ReturnType<typeof measure>>
   const search = sidebar(page).getByTestId('session-search')
   const actions = page.locator('main header button:visible')
   try {
     await target.click()
     await expect(page.getByTestId('transcript-skeleton')).toBeVisible()
     await expect(target).toHaveAttribute('aria-current', 'page')
+    before = await measure()
     await expect(page.locator('main h1')).toHaveText(title)
     await expect(composerInput(page)).toBeDisabled()
     await expect(page.getByTestId('send-button')).toBeDisabled()
@@ -1631,6 +1647,19 @@ test('rename rolls back and a visited transcript renders before its snapshot', a
   patch.resolve()
   await expect(page.locator('main h1')).toHaveText('original title')
   await expect(page.getByTestId('composer-error')).toBeVisible()
+  const reads = await page.evaluateHandle((id) => {
+    const headings: Array<string | null | undefined> = []
+    const browser: Window = window
+    const original = browser.fetch
+    browser.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href)
+      if (url.pathname === `/api/sessions/${id}` && url.searchParams.has('compact')) {
+        headings.push(document.querySelector('main h1')?.textContent)
+      }
+      return original(input, init)
+    }
+    return headings
+  }, first)
   const snapshot = await holdSnapshot(page, first)
   await sidebar(page).getByTestId('session-row').filter({ hasText: 'cached conversation' }).click()
   await expect(page.getByTestId('transcript-skeleton')).toHaveCount(0)
@@ -1640,6 +1669,7 @@ test('rename rolls back and a visited transcript renders before its snapshot', a
   await expect(page.getByTestId('send-button')).toBeDisabled()
   snapshot.resolve()
   await sessionReady(page)
+  expect(await reads.jsonValue()).toEqual(['original title'])
   await expect(composerInput(page)).toHaveValue('First draft')
   await expect(composerInput(page)).toBeFocused()
 })
@@ -2491,14 +2521,19 @@ test('a session row reveals its relative time on hover and keyboard focus', asyn
   await expect(lastAssistantText(page)).toHaveText('ack: time')
   const idleRow = page.locator('[data-testid="session-row"]:not([aria-current])').filter({ has: page.getByTestId('session-time') }).first()
   const time = idleRow.getByTestId('session-time')
-  await expect(time).toHaveCSS('opacity', '0')
+  const current = sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')
+  await expect(idleRow.getByTestId('session-project')).toHaveCount(0)
+  await expect(time).toBeHidden()
+  const height = await idleRow.evaluate(row => row.getBoundingClientRect().height)
+  expect(height).toBeLessThan(await current.evaluate(row => row.getBoundingClientRect().height))
   await idleRow.hover()
-  await expect(time).toHaveCSS('opacity', '1')
+  await expect(time).toBeVisible()
+  expect(await idleRow.evaluate(row => row.getBoundingClientRect().height)).toBe(height)
   await page.mouse.move(0, 0)
-  await expect(time).toHaveCSS('opacity', '0')
+  await expect(time).toBeHidden()
   await page.keyboard.press('Shift')
   await idleRow.focus()
-  await expect(time).toHaveCSS('opacity', '1')
+  await expect(time).toBeVisible()
 })
 
 const long = (tag: string) => `${tag} ${'the quick brown fox jumps over the lazy dog '.repeat(12)}`

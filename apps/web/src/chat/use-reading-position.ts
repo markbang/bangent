@@ -1,3 +1,4 @@
+import { messageCount } from '@bangent/sdk'
 import type { SessionSnapshot } from '@bangent/sdk'
 import { useRouter } from '@tanstack/react-router'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -142,7 +143,7 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     }
     const position = readPosition(key)
     const index = position && readingIndex(position.id)
-    const here = index !== undefined && index >= source.base && index < source.base + source.view.messages.length
+    const here = index !== undefined && index >= source.base && index < source.base + messageCount(source.view.messages)
     if (cached && position) {
       if (!here) {setRestoring(cached); return}
       const top = scrollTopForPosition(scroll, position)

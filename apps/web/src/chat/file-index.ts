@@ -1,4 +1,4 @@
-import { maxFileChecks } from '@bangent/sdk'
+import { maxFileChecks, messageSpan } from '@bangent/sdk'
 import type { AgentMessage } from '@bangent/sdk'
 import { warn } from '../warn'
 
@@ -27,8 +27,11 @@ function sameFile(cwd: string, path: string, argument: unknown) {
 
 /** Only results appended since the last render count. Older pages prepend without moving the absolute end. */
 export function changedPreview({ cwd, base, messages }: PreviewSession, path: string, from: number) {
-  for (let i = Math.max(0, from - base); i < messages.length; i++) {
+  let position = base
+  for (let i = 0; i < messages.length; i++) {
     const result = messages[i]
+    position += messageSpan(result)
+    if (position <= from) {continue}
     if (result.role !== 'toolResult' || result.isError !== false || (result.toolName !== 'edit' && result.toolName !== 'write')) {continue}
     let j = i - 1
     while (messages[j]?.role === 'toolResult') {j--}

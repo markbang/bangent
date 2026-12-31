@@ -1,7 +1,7 @@
 export * from './auth'
 export * from './current-answer'
 export * from './errors'
-export { interactiveAnswer, interactiveIntent, interactiveMarker, interactiveParts, interactiveTurn, wantsInteractiveReply } from './interactive-reply'
+export { interactiveAnswer, interactiveIntent, interactiveMarker, interactiveParts, interactiveTurn, replyRuns, wantsInteractiveReply } from './interactive-reply'
 export type { JsonObject, JsonValue } from './json'
 export * from './paths'
 export * from './preview'

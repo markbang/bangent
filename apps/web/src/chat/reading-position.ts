@@ -1,4 +1,4 @@
-import { formatCursor, parseCursor } from '@bangent/sdk'
+import { formatCursor, messageCount, messageSpan, parseCursor } from '@bangent/sdk'
 import type { Cursor, SessionHistory } from '@bangent/sdk'
 import type { api } from '../api'
 
@@ -90,12 +90,20 @@ export function scrollTopForPosition(node: HTMLElement, position: ReadingPositio
   return node.scrollTop + row.getBoundingClientRect().top - node.getBoundingClientRect().top - position.offset
 }
 
+export function pagePrefix(messages: ReadingPage['messages'], span: number) {
+  let end = 0
+  while (end < messages.length && span > 0) {
+    span -= messageSpan(messages[end++])
+  }
+  return messages.slice(0, end)
+}
+
 export async function readCompactPage(
   client: Pick<typeof api.sessions, 'history'>, session: string, revision: string, boundary: Cursor, signal: AbortSignal,
 ): Promise<ReadingPage | undefined> {
-  const page = await client.history(session, formatCursor(boundary), { compact: true, openUI: 2, traceEpoch: revision, signal })
+  const page = await client.history(session, formatCursor(boundary), { compact: true, openUI: 2, folded: true, traceEpoch: revision, signal })
   signal.throwIfAborted()
-  const base = boundary.seq - page.messages.length
+  const base = boundary.seq - messageCount(page.messages)
   const before = page.before === null ? undefined : parseCursor(page.before)
   if (base < 0 || base >= boundary.seq || (base === 0 ? page.before !== null : before?.seq !== base || before.epoch !== boundary.epoch)) {return undefined}
   return { base, messages: page.messages }
@@ -115,8 +123,8 @@ export async function readReadingPage(
   const boundary = parseCursor(snapshotBefore)
   if (!boundary || index >= boundary.seq) {return undefined}
   const from = Math.max(0, index - 1)
-  const page = await client.historyAfter(session, formatCursor({ epoch: boundary.epoch, seq: from }), { compact: true, openUI: 2, traceEpoch: revision, signal })
+  const page = await client.historyAfter(session, formatCursor({ epoch: boundary.epoch, seq: from }), { compact: true, openUI: 2, folded: true, traceEpoch: revision, signal })
   signal.throwIfAborted()
-  const restored = fromCall({ base: from, messages: page.messages })
-  return restored.base <= index && index < restored.base + restored.messages.length ? restored : undefined
+  const restored = fromCall({ base: page.start ?? from, messages: page.messages })
+  return restored.base <= index && index < restored.base + messageCount(restored.messages) ? restored : undefined
 }

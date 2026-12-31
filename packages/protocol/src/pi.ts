@@ -24,8 +24,26 @@ export type StopReason = 'pending' | 'stop' | 'length' | 'toolUse' | 'error' | '
 
 export type SystemMessage = { role: 'system'; content: string | Array<TextContent>; timestamp: number }
 export type UserMessage = { role: 'user'; content: string | Array<TextContent | ImageContent>; timestamp: number }
+export const foldedTranscript = 'application/vnd.bangent.folded+json'
+
+/** One collapsed process and its half-open range in the original Pi transcript. */
+export type FoldedTrace = {
+  epoch: string
+  traceEpoch: string
+  from: number
+  end: number
+  answer: number
+  slot: number
+  toolCount: number
+  thoughtCount: number
+  messageCount: number
+  failures: number
+  expired?: true
+}
+
 export type AssistantMessage = {
   role: 'assistant'
+  folded?: FoldedTrace
   /** False for new replies: Markdown is always literal. Old compact pages can carry a v1 intent. */
   interactiveReply?: boolean
   /** A recognized display attempt failed; keep the prose and offer a plain-text reply. */
@@ -79,6 +97,14 @@ export type AgentMessage =
   | CustomMessage
   | BranchSummaryMessage
   | CompactionSummaryMessage
+
+export function messageSpan(message: AgentMessage): number {
+  return message.role === 'assistant' && message.folded ? message.folded.end - message.folded.from : 1
+}
+
+export function messageCount(messages: ReadonlyArray<AgentMessage>): number {
+  return messages.reduce((count, message) => count + messageSpan(message), 0)
+}
 
 export type ToolResult = { content: Array<TextContent | ImageContent>; details?: unknown }
 

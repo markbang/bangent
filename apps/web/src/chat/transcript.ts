@@ -1,5 +1,5 @@
-import { expiredProjectDefault, interactiveParts, wantsInteractiveReply } from '@bangent/sdk'
-import type { AgentMessage, AssistantMessage, CustomMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
+import { expiredProjectDefault, messageSpan, replyRuns, wantsInteractiveReply } from '@bangent/sdk'
+import type { AgentMessage, AssistantMessage, CustomMessage, FoldedTrace, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
 import { translator } from '../i18n/translate'
 import { openUIEnvelope } from './openui-envelope'
 import { readablePrompt } from './memory-text'
@@ -44,7 +44,7 @@ export type TurnMetrics = {
 export type Block =
   | { kind: 'user'; id: string; text: string; images: Array<ImageContent> }
   | { kind: 'text'; id: string; text: string; streaming: boolean; program?: string | null; viewProgram?: string; answerId?: string; originalReplyId?: string }
-  | { kind: 'trace'; id: string; items: Array<TraceItem>; notice?: string }
+  | { kind: 'trace'; id: string; items: Array<TraceItem>; notice?: string; folded?: FoldedTrace }
   | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
   | { kind: 'summary'; id: string; title: string; text: string }
   | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error'; checks?: ReturnType<typeof checkLines>; digest?: Array<string> }
@@ -55,16 +55,7 @@ export const textOf = (content: string | Array<TextContent | ImageContent>): str
 
 const imagesOf = (content: string | Array<TextContent | ImageContent>): Array<ImageContent> => (typeof content === 'string' ? [] : content.filter((block): block is ImageContent => block.type === 'image'))
 
-// A v2 marker may occupy its own (now empty) text slot. Keep the visible answer and split code contiguous.
-export function replyRuns(message: AssistantMessage, legacy = message.interactiveReply) {
-  if (legacy) {return interactiveParts(message.content)}
-  if ((!message.bangentView && message.interactiveReply !== false) || message.content.length < 2) {return undefined}
-  const parts = message.content.flatMap((part, index) => part.type === 'text' ? [{ index, text: part.text }] : [])
-  if (parts.length < 2 || message.content.some(part => part.type === 'toolCall')) {return undefined}
-  const text = parts.map(part => part.text).join('')
-  if (!message.bangentView && !/```|~~~/.test(text)) {return undefined}
-  return [{ first: parts[0].index, last: parts.at(-1)?.index ?? parts[0].index, text }]
-}
+export { replyRuns }
 
 const uuid = (id: unknown): id is string => typeof id === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id)
 
@@ -111,24 +102,29 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
   type TurnItem = TraceItem | Extract<Block, { kind: 'text' }>
   let turn: Array<TurnItem> = []
   let notice: string | undefined
+  let folded: FoldedTrace | undefined
   const flush = (atEnd = false) => {
     interactive = false
-    if (turn.length === 0) {return}
+    if (turn.length === 0 && !folded) {return}
     const tail = turn.at(-1)
     const finalText = tail?.kind === 'text' ? tail : undefined
     const prefix = finalText ? turn.slice(0, -1) : turn
-    if (prefix.length > 0) {
+    if (folded || prefix.length > 0) {
       const items: Array<TraceItem> = prefix.map((item) =>
         item.kind === 'text' ? { kind: 'message', step: { id: item.id, text: item.text } } : item,
       )
-      blocks.push({ kind: 'trace', id: `trace-${items[0].step.id}`, items, ...(notice && { notice }) })
+      const id = folded ? `trace-m${folded.from}` : `trace-${items[0].step.id}`
+      if (folded?.expired) {notice = t('transcript.defaultExpired')}
+      blocks.push({ kind: 'trace', id, items, ...(folded && { folded }), ...(notice && { notice }) })
       notice = undefined
     }
     if (finalText) {blocks.push(finalText)}
     if ((!atEnd || !view.running) && (metrics.durationMs !== undefined || metrics.tokens !== undefined)) {
       const first = turn[0]
-      blocks.push({ kind: 'metrics', id: `metrics-${finalText?.id ?? (first.kind === 'text' ? first.id : first.step.id)}`, metrics })
+      const firstId = folded ? `m${folded.from}` : first.kind === 'text' ? first.id : first.step.id
+      blocks.push({ kind: 'metrics', id: `metrics-${finalText?.id ?? firstId}`, metrics })
     }
+    folded = undefined
     metrics = {}
     turn = []
   }
@@ -138,6 +134,7 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
   let newest = view.messages.length - 1
   while (newest >= 0 && view.messages[newest].role === 'toolResult') {newest--}
   const assistant = (message: AssistantMessage, id: string, streaming: boolean, open = streaming) => {
+    if (message.folded) {folded = message.folded}
     const durationMs = turns.get(message.timestamp)
     if (durationMs !== undefined) {metrics = { ...metrics, durationMs: (metrics.durationMs ?? 0) + durationMs }}
     if (message.usage) {metrics = { ...metrics, tokens: (metrics.tokens ?? 0) + message.usage.totalTokens, cost: (metrics.cost ?? 0) + message.usage.cost.total }}
@@ -160,7 +157,8 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
         if (text.trim() === '') {return}
         const live = interactive && (runs === undefined || runs?.length === 1) ? openUIEnvelope(text, streaming && lastInMessage) : null
         const eligible = lastInMessage && (streaming || message.stopReason === 'stop')
-        turn.push({ kind: 'text', id: `${id}:${combined?.first ?? index}`, text: live?.answer ?? text, streaming: streaming && lastInMessage,
+        const source = message.folded ? `m${message.folded.answer}` : id
+        turn.push({ kind: 'text', id: `${source}:${message.folded?.slot ?? combined?.first ?? index}`, text: live?.answer ?? text, streaming: streaming && lastInMessage,
           ...(live && { program: eligible ? live.program : null }),
           ...(originalReplyId && { originalReplyId }),
           ...(!live && lastInMessage && viewProgram && !/```|~~~/.test(text) && { viewProgram, answerId: presentation?.id }) })
@@ -200,8 +198,10 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
     }
   }
 
+  let position = base
   view.messages.forEach((message: AgentMessage, index) => {
-    const id = `m${base + index}`
+    position += messageSpan(message)
+    const id = `m${position - 1}`
     switch (message.role) {
       case 'user': {
         flush()
@@ -246,7 +246,7 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
         return
     }
   })
-  if (view.streaming) {assistant(view.streaming, `m${base + view.messages.length}`, true)}
+  if (view.streaming) {assistant(view.streaming, `m${position}`, true)}
   // Before the next prompt lands, the completed answer's metrics still belong to the previous turn.
   const awaitingPrompt = view.currentAnswer && view.awaitingResponse && !view.streaming
   flush(!awaitingPrompt)

@@ -1,5 +1,6 @@
 import { Button, Disclosure, Icon, Spinner, visuallyHidden } from '@bangent/ui'
-import type { ToolResult } from '@bangent/sdk'
+import { createSessionView, formatCursor } from '@bangent/sdk'
+import type { AgentMessage, FoldedTrace, ToolResult } from '@bangent/sdk'
 import { border, breakpoint, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, keyframes, props } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
@@ -7,7 +8,7 @@ import { api } from '../api'
 import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
 import { ReplyText } from './reply-text'
-import { editReviews, formatDuration, formatTraceAnnouncement, formatTraceSummary, stepDiffStats, stepTarget, stepText, thinkingPreview, traceStats } from './transcript';
+import { blocksOf, editReviews, formatDuration, formatTraceAnnouncement, formatTraceSummary, stepDiffStats, stepTarget, stepText, thinkingPreview, traceStats } from './transcript';
 import type { EditReview, MessageStep, StepStatus, ThinkingStep, ToolStep, TraceItem, TraceStats } from './transcript';
 import { ToolOutput } from './tool-output'
 import { HighlightedText, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
@@ -428,7 +429,23 @@ function MessageStepRow({ step }: { step: MessageStep }) {
   )
 }
 
+async function readTrace(session: string, { from, end, epoch, traceEpoch }: FoldedTrace, signal: AbortSignal, t: Translate) {
+  const messages: Array<AgentMessage> = []
+  let after: string | null = formatCursor({ epoch, seq: from })
+  while (after) {
+    const page = await api.sessions.historyAfter(session, after, { compact: true, openUI: 2, traceEpoch, end, signal })
+    signal.throwIfAborted()
+    if (!page.messages.length || messages.length + page.messages.length > end - from) {throw new Error('Invalid trace range')}
+    messages.push(...page.messages)
+    after = page.after
+  }
+  const trace = blocksOf(createSessionView({ messages }), t, from).find(block => block.kind === 'trace')
+  if (!trace || messages.length !== end - from) {throw new Error('Incomplete trace')}
+  return trace.items
+}
+
 export interface ToolTraceProps {
+  folded?: FoldedTrace | undefined
   items: ReadonlyArray<TraceItem>
   sessionId?: string
   blockId?: string
@@ -436,11 +453,29 @@ export interface ToolTraceProps {
   pending?: boolean
 }
 
-export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTraceProps) {
+export function ToolTrace({ items: initial, folded, sessionId, blockId, pending = false }: ToolTraceProps) {
   const { t } = useI18n()
-  const stats = traceStats(items)
-  const live = stats.running || pending
   const [open, setOpen] = useState(false)
+  const [detail, setDetail] = useState<Array<TraceItem> | 'failed'>()
+  useEffect(() => {
+    if (!open || !folded || !sessionId || detail) {return}
+    const controller = new AbortController()
+    const { signal } = controller
+    void readTrace(sessionId, folded, signal, t).then(
+      items => {if (!signal.aborted) {setDetail(items)}},
+      () => {if (!signal.aborted) {setDetail('failed')}},
+    )
+    return () => controller.abort()
+  }, [open, folded, sessionId, detail, t])
+  const items = Array.isArray(detail) ? [...detail, ...initial] : initial
+  const stats = traceStats(initial)
+  if (folded) {
+    stats.toolCount += folded.toolCount
+    stats.thoughtCount += folded.thoughtCount
+    stats.messageCount += folded.messageCount
+    stats.failures += folded.failures
+  }
+  const live = stats.running || pending
   const search = useTranscriptSearch()
   const failures = search ? stats.failures - items.filter((item) => item.kind === 'tool' && missingResult(item.step)).length : stats.failures
   const selectedStep = search?.stepId ?? (search?.messageSlot === undefined ? undefined : `${search.messageId}:${search.messageSlot}`)
@@ -448,7 +483,7 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
   const singleThought = items.length === 1 && items[0]?.kind === 'thinking' ? items[0].step : null
   const singleMessage = items.length === 1 && items[0]?.kind === 'message' ? items[0].step : null
 
-  const { earlier, recent, total } = editReviews(search ? [] : items, sessionId)
+  const { earlier, recent, total } = editReviews(search || folded ? [] : items, sessionId)
   const [showEarlier, setShowEarlier] = useState(false)
   const reviewRow = ({ step, path, position }: EditReview) => (
     <ToolStepRow key={`${sessionId ?? ''}:${step.id}`} step={step} sessionId={sessionId} reviewPath={path} reviewOrder={total > 1 ? `${position}/${total}` : undefined} />
@@ -475,7 +510,7 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
               </span>
             ) : null}
             <span {...props(styles.summaryText)}>
-              <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t, total > 0)}</span>
+              <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t, !!folded || total > 0)}</span>
               {failures > 0 && <span {...props(styles.failed)}> · {t('trace.failed', { count: failures })}</span>}
             </span>
             <span aria-hidden {...props(styles.cell)}>
@@ -487,7 +522,12 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
         }
       >
         <div {...props(styles.rail)}>
-          {singleThought ? (
+          {detail === 'failed' ? (
+            <>
+              <p role="alert" {...props(styles.failed)}>{t('trace.detailsUnavailable')}</p>
+              <Button variant="quiet" onClick={() => setDetail(undefined)}>{t('common.retry')}</Button>
+            </>
+          ) : folded && !detail ? <Spinner pattern="pulse" label={t('common.loading')} /> : singleThought ? (
             <p data-testid="thinking-panel" {...props(styles.thoughtBody)}>
               {blockId !== undefined ? <HighlightedText text={singleThought.text} scopeId={blockId} slot={`thinking:${singleThought.id}`} /> : singleThought.text}
             </p>

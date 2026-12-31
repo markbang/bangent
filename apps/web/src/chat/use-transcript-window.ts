@@ -1,9 +1,9 @@
-import { createSessionView } from '@bangent/sdk'
+import { createSessionView, messageCount } from '@bangent/sdk'
 import type { SessionSnapshot, SessionView } from '@bangent/sdk'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { EdgePosition, EdgeStatus } from './history-edge'
-import { measurePosition, scrollTopForPosition } from './reading-position'
+import { measurePosition, pagePrefix, scrollTopForPosition } from './reading-position'
 import type { ReadingPage } from './reading-position'
 import type { SessionSyncController } from './use-session'
 
@@ -35,12 +35,12 @@ export function useTranscriptWindow({ transcript, base, snapshot, version, befor
   paused: boolean
 }) {
   const restored = reading.page
-  const restoredEnd = restored ? restored.base + restored.messages.length : 0
+  const restoredEnd = restored ? restored.base + messageCount(restored.messages) : 0
   const apart = restored !== undefined && restoredEnd < base
   const restoredView = useMemo(() => apart && restored ? createSessionView({ messages: restored.messages }) : undefined, [apart, restored])
   const joined = useMemo(() => {
     if (!transcript || !restored || apart || restored.base >= base) {return transcript}
-    return { ...transcript, messages: [...restored.messages.slice(0, base - restored.base), ...transcript.messages] }
+    return { ...transcript, messages: [...pagePrefix(restored.messages, base - restored.base), ...transcript.messages] }
   }, [transcript, restored, apart, base])
   const first = restored ? Math.min(base, restored.base) : base
 

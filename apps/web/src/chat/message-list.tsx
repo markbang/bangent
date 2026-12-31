@@ -1,7 +1,7 @@
 import { Button, Disclosure, focusRing, Spinner } from '@bangent/ui'
 import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { Link } from '@tanstack/react-router'
-import { answerEditText } from '@bangent/sdk'
+import { answerEditText, messageCount } from '@bangent/sdk'
 import type { AnswerAction, SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
 import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -242,7 +242,7 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
     }
     case 'trace':
       return <>
-        <ToolTrace items={block.items} blockId={block.id} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
+        <ToolTrace key={block.folded && `${sessionId}:${block.folded.epoch}:${block.folded.traceEpoch}:${block.folded.end}`} folded={block.folded} items={block.items} blockId={block.id} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
         {block.notice && <p {...props(styles.caption)}>{block.notice}</p>}
       </>
     case 'bash':
@@ -402,12 +402,13 @@ export const MessageList = memo(function MessageList({
   const { t } = useI18n()
   const edits = useContext(ReplyEditsContext)
   const blocks = useMemo(() => blocksOf(view, t, base), [view, t, base])
+  const end = base + messageCount(view.messages)
   const conclusion = blocks.length - (blocks.at(-1)?.kind === 'metrics' ? 2 : 1)
   return (
     <ol data-testid="message-list" aria-live={partial ? 'off' : 'polite'} {...props(styles.list)}>
       {blocks.map((block, index) => {
         const savedIndex = readingIndex(block.id)
-        const anchor = savedIndex !== undefined && savedIndex < base + view.messages.length ? block.id : undefined
+        const anchor = savedIndex !== undefined && savedIndex < end ? block.id : undefined
         if (block.kind === 'user') {
           return (
             <li key={block.id} aria-label={t('common.you')} data-testid="user-message" data-turn={block.id} data-reading-anchor={anchor} {...props(styles.user)}>
