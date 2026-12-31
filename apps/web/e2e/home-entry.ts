@@ -13,6 +13,11 @@ export async function hold(page: Page, read: Read, project?: string) {
     const url = new URL(request.url())
     const scope = url.searchParams.get(read === 'workbench' ? 'project' : 'scope')
     if (scope !== (project ?? null)) {await gate.promise; return route.continue()}
+    // Keep replacements behind the same gate, but let Chromium own their network lifetime and cancellation.
+    if (read === 'workbench' && held.size) {
+      held.add(request)
+      if (!(await gate.promise)) {return route.continue()}
+    }
     const response = await route.fetch()
     expect(response.ok()).toBe(true)
     // A one-row counts refresh is not the rail page, even on an unscoped home.
@@ -32,7 +37,8 @@ export async function hold(page: Page, read: Read, project?: string) {
         ? page.waitForEvent('requestfailed', req => held.has(req) && req.failure()?.errorText === 'net::ERR_FAILED')
         : page.waitForEvent('requestfinished', req => held.has(req))
       gate.resolve(fail)
-      await done
+      const delivered = await done
+      if (!fail) {expect(delivered.existingResponse()?.ok()).toBe(true)}
       await stage(page, `${read} ${fail ? 'failed' : 'delivered'}`)
     },
     cancel: () => gate.resolve(true),
