@@ -2,15 +2,24 @@
   "name": "@bangent/agent",
   "private": true,
   "type": "module",
-  "scripts": { "start": "bun src/serve.ts" },
+  "scripts": {
+    "start": "bun src/serve.ts",
+    "test:cloud": "node cloud/test/workerd.mjs",
+    "check:cloud": "tsc -p cloud/tsconfig.json"
+  },
+  "devDependencies": { "esbuild": "0.27.4" },
   "dependencies": {
     "@bangent/internal": "workspace:*",
     "@bangent/pi-extension-bangent": "workspace:*",
     "@bangent/protocol": "workspace:*",
     "@bangent/sandbox": "workspace:*",
     "@buyong/pi-codex-memory": "0.3.2",
+    "@earendil-works/chord": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0",
+    "diff": "8.0.4",
     "hono": "4.13.26",
     "typebox": "1.3.27"
   }

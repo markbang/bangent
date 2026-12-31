@@ -13,6 +13,7 @@ import { isThemePreference } from '../appearance'
 import { isLocalePreference, useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { useTheme } from '../theme/use-theme'
+import { ComputerSettings } from './computer-settings'
 import { diagnosticsRows, formatCheckedAt } from './diagnostics'
 
 const styles = create({
@@ -263,6 +264,8 @@ export function SettingsPage() {
         </div>
       </Section>
 
+      {settings?.computer && <Section id="settings-computer" title={t('computer.title')}><ComputerSettings /></Section>}
+
       <section aria-labelledby="settings-diagnostics" {...props(styles.section)}>
         <div {...props(styles.diagnosticsActions)}>
           <div>
@@ -318,7 +321,7 @@ export function SettingsPage() {
         ) : null}
       </section>
 
-      <Section id="settings-extensions" title={t('settings.extensions')}>
+      {settings && !settings.computer && <Section id="settings-extensions" title={t('settings.extensions')}>
         <p id="extensions-hint" {...props(styles.help)}>{t('settings.extensionsHint')}</p>
         <form aria-labelledby="settings-extensions" aria-describedby="extensions-hint" onSubmit={(event) => void addExtension(event)} aria-busy={busy !== undefined} {...props(styles.row)}>
           <TextInput label={t('settings.extensionPackage')} value={packageName} onChange={(event) => setPackageName(event.target.value)} placeholder="@scope/pi-extension" />
@@ -340,7 +343,7 @@ export function SettingsPage() {
             <Button style={styles.secondary} aria-label={`${t('common.remove')} ${extension.name}`} disabled={busy !== undefined} onClick={() => void removeExtension(extension)}>{t('common.remove')}</Button>
           </li>)}
         </ul>}
-      </Section>
+      </Section>}
 
     </main>
   )

@@ -4,6 +4,22 @@ English · [简体中文](architecture.zh-CN.md)
 
 How bangent works today. Each section links the records that say why; [the decision index](decisions/README.md) lists them all. The rules every change keeps are in [`AGENTS.md`](../AGENTS.md#invariants).
 
+## Personal computer on Cloudflare
+
+```text
+Web / Android → Worker → ComputerDO (owner, index, preferences, recall)
+                                ↕
+                        RuntimeDO per chat (Pi Durable)
+                          │                     │
+                 WorkspaceDO per project     RelayDO ← outbound WSS ← Node → Docker
+                          │                     │                       │
+                   Computer FS / R2 / S3        └──── device volumes ─────┘
+```
+
+A project ID is independent of a host path. The viewer and Pi use the same committed manifest. Nodes cache a checkout, hold one renewable write lease per project and publish checked changes at job completion. One connected node can provide storage to a project running on another. There is no central service, and the relay never owns chat history. [Decision 0036](decisions/0036-personal-computer.md) · [Deploy and migrate](cloudflare.md) · [Node](node.md) · [Terms](../GLOSSARY.md).
+
+The rest of this page describes the separate, single-host installation.
+
 ## Three services
 
 ```

@@ -7,6 +7,10 @@ bangent*.tgz
 *.log
 .env
 .env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
+.bangent-backup/
 !/deploy/.env.example
 .DS_Store
 *.tsbuildinfo

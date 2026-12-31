@@ -11,6 +11,8 @@
   "dependencies": {
     "@bangent/internal": "workspace:*",
     "@bangent/protocol": "workspace:*",
+    "@cloudflare/computer": "0.11.6",
+    "aws4fetch": "1.0.20",
     "hono": "4.13.26"
   },
   "devDependencies": {

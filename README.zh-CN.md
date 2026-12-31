@@ -2,7 +2,12 @@
 
 [English](README.md) · 简体中文
 
-bangent 是为单个使用者设计的自托管 [Pi](https://pi.dev) 网页客户端。可以在手机上开始编程会话、查看工具调用和代码变更；锁屏后 Pi 继续运行，回来可以接着聊。工具、扩展和会话文件都由 Pi 管理。项目目前处于早期开发阶段。
+Bangent 是一台由你自己托管、供 [Pi](https://pi.dev) 使用的个人电脑。从 Web 或 Android 发起任务，把项目文件和会话留在自己的实例里，按需使用自己的设备执行命令。每个实例只有一位使用者。项目仍处于早期开发阶段。
+
+- **[部署到自己的 Cloudflare 账号](docs/cloudflare.zh-CN.md)**：设备全部关机也能聊天、处理云端文件。需要终端、GPU 或扩容时再[配对设备](docs/node.zh-CN.md)。不需要官方账号或公共中继。
+- **[单机 Docker Compose](#部署)**：保留持久 Linux 沙箱、本地 Pi 会话文件与 CLI 扩展。这是独立的部署方式。要[迁移已有项目](docs/cloudflare.zh-CN.md#从-compose-迁移)，请先备份。
+
+下文运维示例针对 Compose。Worker 的配置、工具兼容性与限制见 Cloudflare 部署指南。
 
 ## 回来就知道哪条对话需要你
 

@@ -1,0 +1,115 @@
+import { storageId } from './wire'
+import type { Job, Profile, Selection, Storage } from './wire'
+
+export type Device = { id: string; tokenHash: string; seen: number; connection?: string; profile?: Profile }
+export type RecordOfJob = {
+  job: Job
+  fingerprint: string
+  seq: number
+  version?: number
+  committing?: boolean
+  renewed: number
+}
+
+export function id(value: string): boolean {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256 && !/\p{Cc}/u.test(value)
+}
+
+export function parseProfile(input: Profile): Profile {
+  const { name, platform, arch, gpu, storage } = input
+  if (!id(name) || !id(platform) || !id(arch) || typeof gpu !== 'boolean'
+    || !Array.isArray(storage) || storage.length > 16 || new Set(storage.map((store) => store.id)).size !== storage.length) {
+    throw new Error('Invalid node profile')
+  }
+  const stores = storage.map((store): Storage => {
+    if (storageId(store.id)) {
+      if (store.kind === 'directory' && store.readOnly === true) { return { id: store.id, kind: 'directory', readOnly: true } }
+      if (store.kind === 'volume' && Number.isSafeInteger(store.quotaBytes) && store.quotaBytes > 0) {
+        return { id: store.id, kind: 'volume', quotaBytes: store.quotaBytes, readOnly: false }
+      }
+    }
+    throw new Error('Invalid storage')
+  })
+  return { name, platform, arch, gpu, storage: stores }
+}
+
+export function compatible(device: Device, selection: Selection): boolean {
+  const profile = device.profile
+  return !!profile && (!selection.nodeId || device.id === selection.nodeId) && (!selection.gpu || profile.gpu)
+    && selection.storage.every((key) => profile.storage.some((s) => s.id === key))
+}
+
+export class Registry {
+  constructor(private readonly kv: SyncKvStorage) {}
+
+  device(nodeId: string): Device | undefined { return this.kv.get(`node:${nodeId}`) }
+  devices(): Array<Device> { return Array.from(this.kv.list<Device>({ prefix: 'node:' }), ([, value]) => value) }
+  save(device: Device): void { this.kv.put(`node:${device.id}`, device) }
+
+  selection(project?: string): Selection {
+    const local = project ? this.kv.get<Selection>(`project:${project}`) : undefined
+    return local ?? this.kv.get<Selection>('default') ?? { nodeId: null, gpu: false, storage: [] }
+  }
+
+  select(input: Partial<Selection> & { project?: string }): Selection | undefined {
+    const { nodeId = null, gpu = false, storage = [], project } = input
+    if ((project !== undefined && !id(project)) || (nodeId !== null && !id(nodeId)) || typeof gpu !== 'boolean'
+      || !Array.isArray(storage) || storage.length > 16 || !storage.every(storageId)
+      || storage.length !== new Set(storage).size || (storage.length && !nodeId)) { return }
+    const selection = { nodeId, gpu, storage }
+    if (nodeId) {
+      const device = this.device(nodeId)
+      if (!device || !compatible(device, selection)) { return }
+    }
+    this.kv.put(project ? `project:${project}` : 'default', selection)
+    return selection
+  }
+
+  get(jobId: string): RecordOfJob | undefined { return this.kv.get(`job:${jobId}`) }
+  require(key: string): RecordOfJob {
+    const record = this.get(key)
+    if (!record) { throw new Error('Unknown job') }
+    return record
+  }
+  active(nodeId: string): RecordOfJob | undefined {
+    const key = this.kv.get<string>(`active:${nodeId}`)
+    return key ? this.get(key) : undefined
+  }
+  ongoing(): Array<string> { return Array.from(this.kv.list<string>({ prefix: 'active:' }), ([, key]) => key) }
+
+  list(project?: string): Array<Job> {
+    const recent = this.kv.get<Array<Job>>('recent') ?? []
+    return [...this.ongoing().map((key) => this.require(key).job), ...recent]
+      .filter((job) => !project || job.project === project)
+  }
+
+  update(record: RecordOfJob): void {
+    const { job } = record
+    job.updatedAt = Date.now()
+    this.kv.put(`job:${job.jobId}`, record)
+    this.kv.put(`active:${job.nodeId}`, job.jobId)
+  }
+
+  end(record: RecordOfJob, state: 'succeeded' | 'failed' | 'stopped' | 'interrupted', error?: string, exitCode: number | null = null): void {
+    const { job } = record
+    if (this.active(job.nodeId)?.job.jobId !== job.jobId) { return }
+    Object.assign(job, { state, error, exitCode, updatedAt: Date.now() })
+    this.kv.put(`job:${job.jobId}`, record)
+    this.kv.delete(`active:${job.nodeId}`)
+    // Keep receipts after evicting the output so an old tool ID can never run twice.
+    const recent = this.kv.get<Array<Job>>('recent') ?? []
+    recent.unshift(job)
+    if (recent.length > 100) {
+      const expired = recent.pop()
+      if (expired) { this.kv.delete(`out:${expired.jobId}`) }
+    }
+    this.kv.put('recent', recent)
+  }
+
+  output(jobId: string): string { return this.kv.get<string>(`out:${jobId}`) ?? '' }
+  append(jobId: string, text: string): void {
+    const data = this.output(jobId) + text
+    const tail = data.length > 65_536 ? `[earlier output omitted]\n${data.slice(-65_510)}` : data
+    this.kv.put(`out:${jobId}`, tail)
+  }
+}

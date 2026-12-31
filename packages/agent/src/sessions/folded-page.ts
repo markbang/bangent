@@ -1,4 +1,4 @@
-import { expiredProjectDefault, replyRuns } from '@bangent/protocol'
+import { expiredProjectDefault, inlineEditLimit, replyRuns } from '@bangent/protocol'
 import type { AgentMessage, AssistantMessage, FoldedTrace, SessionView, Usage } from '@bangent/protocol'
 import { pageBytes, snapshotBytes, snapshotTurns } from './transcript-page'
 
@@ -46,6 +46,10 @@ function fold(entries: Array<AgentMessage>, from: number, source: Source): Array
   let text: string | undefined
   let usage: Usage | undefined
   const pending = new Set<string>()
+  const edited = new Set<string>()
+  for (const entry of entries) {
+    if (entry.role === 'toolResult' && entry.toolName === 'edit' && !entry.isError) {edited.add(entry.toolCallId)}
+  }
   for (const [offset, message] of entries.entries()) {
     if (message.role === 'toolResult') {
       if (pending.delete(message.toolCallId) && message.isError) {counts.failures++}
@@ -75,6 +79,15 @@ function fold(entries: Array<AgentMessage>, from: number, source: Source): Array
       } else {
         counts.toolCount++
         pending.add(part.id)
+        if (part.name === 'edit' && edited.has(part.id)) {
+          const path = part.arguments.path ?? part.arguments.file_path
+          if (typeof path === 'string' && path.trim()) {
+            counts.edits ??= { total: 0, recent: [] }
+            counts.edits.total++
+            counts.edits.recent.push({ id: part.id, path })
+            if (counts.edits.recent.length > inlineEditLimit) {counts.edits.recent.shift()}
+          }
+        }
         text = undefined
       }
     }

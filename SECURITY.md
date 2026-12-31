@@ -8,4 +8,8 @@ Bangent is for one trusted owner. Complete setup on loopback before exposing the
 
 Bangent 面向单个受信任的使用者。请先在本机创建管理员，再对外开放。Compose 中的工具命令在持久化沙箱里有 root 权限，能读写共享工作区；密钥只放在 agent 环境，只安装信任的扩展。不使用沙箱的本地开发命令会在宿主机执行。
 
+On [Cloudflare](docs/cloudflare.md), set the owner and strong random password as Worker secrets. Trust your Cloudflare account, the model provider and every paired device with the data they process. Connections use TLS, not end-to-end encryption. Do not expose the R2 bucket. Use a dedicated Docker account, only export directories jobs may read and move files back before removing storage. Revoking a device cannot erase its local copies or undo a dispatched command. Protect private archives separately.
+
+使用 [Cloudflare](docs/cloudflare.zh-CN.md) 时，在 Worker Secrets 中设置唯一使用者和高强度随机密码。Cloudflare、模型服务和已配对设备都能接触各自处理的数据；传输使用 TLS，并非端到端加密。不要公开 R2 桶。Docker 使用专用账号，只导出允许任务读取的目录，移除存储前先迁回文件。撤销不会抹除本地副本或撤回已分派的命令。请独立保护备份。
+
 A shared session link shows current and future user and assistant text until you revoke it. It does not grant access to tool logs, attachments or project files. / 分享链接在撤销前可阅读已有和后续的用户及助手文本，但不能访问工具日志、附件或项目文件。

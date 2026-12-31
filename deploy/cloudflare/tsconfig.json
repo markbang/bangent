@@ -1,0 +1,4 @@
+{
+  "extends": "../../packages/server/cloud/tsconfig.json",
+  "include": ["*.ts"]
+}

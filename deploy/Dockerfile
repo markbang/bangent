@@ -13,6 +13,8 @@ COPY packages/sandbox/package.json packages/sandbox/
 COPY packages/pi-extension-bangent/package.json packages/pi-extension-bangent/
 COPY packages/agent/package.json packages/agent/
 COPY packages/internal/package.json packages/internal/
+COPY packages/node/package.json packages/node/
+COPY packages/relay/package.json packages/relay/
 
 FROM manifests AS build
 RUN --mount=type=cache,id=bangent-bun,target=/var/cache/bun BUN_INSTALL_CACHE_DIR=/var/cache/bun bun install --frozen-lockfile

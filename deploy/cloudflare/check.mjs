@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { spawn, execFile } from 'node:child_process'
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+
+async function until(predicate) {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (await predicate()) {
+      return
+    }
+    await delay(100)
+  }
+  assert.fail(`Timed out: ${predicate}`)
+}
+
+const origin = 'https://computer.example'
+const email = 'owner@example.test'
+const password = crypto.randomUUID()
+const bucket = new Map()
+const notices = []
+let damage = false
+const options = {
+  async outboundService(request) {
+    const url = new URL(request.url)
+    if (url.href === 'https://push.example/private') {
+      notices.push(await request.text())
+      return new Response(null, { status: 204 })
+    }
+    if (
+      url.origin !== 'https://storage.example' ||
+      !url.pathname.startsWith('/files/bangent/') ||
+      !request.headers.get('authorization')?.startsWith('AWS4-HMAC-SHA256 ')
+    ) {
+      return new Response(null, { status: 403 })
+    }
+    if (request.method === 'PUT') {
+      bucket.set(url.pathname, new Uint8Array(await request.arrayBuffer()))
+      return new Response(null)
+    }
+    if (request.method === 'DELETE') {
+      bucket.delete(url.pathname)
+      return new Response(null, { status: 204 })
+    }
+    const data = bucket.get(url.pathname)
+    if (!data) {
+      return new Response(null, { status: 404 })
+    }
+    return new Response(damage ? new Uint8Array(data.length) : data, { headers: { 'content-length': String(data.length) } })
+  },
+  host: '127.0.0.1',
+  modules: true,
+  scriptPath: '.wrangler/bundle/worker.js',
+  compatibilityDate: '2026-12-01',
+  compatibilityFlags: ['nodejs_compat', 'fetch_redirect_error'],
+  bindings: {
+    BANGENT_PROVIDER: 'fake',
+    BANGENT_OWNER_EMAIL: email,
+    BANGENT_OWNER_PASSWORD: password,
+    BANGENT_NTFY_URL: 'https://push.example/private',
+    BANGENT_S3_URL: 'https://storage.example/files',
+    BANGENT_S3_KEY: 'integration',
+    BANGENT_S3_SECRET: crypto.randomUUID(),
+    BANGENT_S3_REGION: 'us-east-1',
+  },
+  durableObjects: {
+    COMPUTER: { className: 'ComputerDO', useSQLite: true },
+    WORKSPACES: { className: 'WorkspaceDO', useSQLite: true },
+    RUNTIMES: { className: 'RuntimeDO', useSQLite: true },
+    RELAY: { className: 'RelayDO', useSQLite: true },
+  },
+  r2Buckets: ['OBJECTS'],
+}
+
+await test('self-hosted Worker: sign in, chat without a node, files, restore and device pairing', async (t) => {
+  const mf = new Miniflare(convertV4MiniflareOptions(options))
+  t.after(() => mf.dispose())
+  const headers = { origin }
+  function send(path, method = 'GET', body, extra = {}) {
+    return mf.dispatchFetch(origin + path, {
+      redirect: 'manual',
+      method,
+      headers: { ...headers, ...extra },
+      body: ArrayBuffer.isView(body) ? body : JSON.stringify(body),
+    })
+  }
+  async function json(...args) {
+    const response = await send(...args)
+    if (!response.ok) {
+      assert.fail(`${args[0]} ${response.status} ${(await response.text()).slice(0, 500)}`)
+    }
+    return response.json()
+  }
+  assert.equal((await send('/')).status, 302)
+  assert.match(await (await send('/login')).text(), /<!DOCTYPE html>/i)
+  assert.equal((await send('/api/computer')).status, 401)
+  assert.equal((await send('/api/nodes')).status, 401)
+  const login = await send('/api/auth/login', 'POST', { email, password })
+  assert.equal(login.status, 200)
+  headers.cookie = login.headers
+    .getSetCookie()
+    .map((c) => c.split(';')[0])
+    .join('; ')
+  assert.equal((await send('/api/projects', 'POST', { name: 'Hello' })).status, 409)
+  headers['x-bangent-login-generation'] = login.headers.get('x-bangent-login-generation')
+  headers['x-csrf-token'] = headers.cookie.match(/bangent_csrf=([^;]+)/)[1]
+  assert.equal((await send('/api/projects', 'POST', { name: 'Hello' }, { origin: 'https://elsewhere.example' })).status, 403)
+  assert.match(await (await send('/')).text(), /<!DOCTYPE html>/i)
+  assert.equal((await json('/api/settings')).status, 'ready')
+  const { project } = await json('/api/projects', 'POST', { name: 'Hello' })
+  const root = `/api/projects/${project.id}`
+  const { session } = await json('/api/sessions', 'POST', { project: project.id })
+  const chat = `/api/sessions/${session.id}`
+  assert.equal((await json(chat)).session.project, project.id)
+  await json(`${chat}/prompt`, 'POST', { text: 'hello', requestId: 'first' })
+  for (let i = 0; i < 100; i++) {
+    const snapshot = await json(chat)
+    if (!snapshot.view.running && snapshot.view.messages.length >= 2) {
+      break
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 40)
+    })
+  }
+  assert.equal((await json(chat)).view.messages.at(-1).content[0].text, 'Fake: hello')
+  assert.equal((await json('/api/sessions')).sessions[0].hasMessages, true)
+  const defaults = `${chat}/project-defaults?project=${project.id}`
+  await json(defaults, 'PATCH', { confirmed: true, action: 'add', expectedIds: [], text: 'Use TypeScript' })
+  assert.equal((await json(defaults)).defaults[0].text, 'Use TypeScript')
+  assert.equal((await json(`${root}/default-count`)).count, 1)
+  await until(async () => (await json(`${root}/memory`)).status === 'available')
+  const other = await json('/api/sessions', 'POST', { project: project.id })
+  const next = `/api/sessions/${other.session.id}`
+  const page = {
+    'x-bangent-memory-page': crypto.randomUUID(),
+    'x-bangent-memory-project': project.id,
+    accept: 'text/event-stream',
+  }
+  const live = await send(`${next}/prompt`, 'POST', { text: 'Continue', requestId: 'more' }, page)
+  assert.match(live.headers.get('content-type'), /text\/event-stream/)
+  assert.equal(live.headers.has('x-bangent-first-context'), false)
+  const reader = live.body.getReader()
+  let frames = ''
+  while (!frames.includes('"status"')) {
+    const { value, done } = await reader.read()
+    assert.ok(!done)
+    frames += new TextDecoder().decode(value)
+  }
+  assert.match(frames, /Fake: hello/)
+  const check = crypto.randomUUID()
+  assert.equal((await send(`${next}/memory-check`, 'POST', { check }, page)).status, 204)
+  assert.equal(
+    (await send(`${next}/memory-check`, 'POST', { confirm: check }, { ...page, 'x-bangent-memory-page': 'other' })).status,
+    409,
+  )
+  assert.equal((await send(`${next}/memory-check`, 'POST', { confirm: check }, page)).status, 204)
+  await reader.cancel()
+  await until(async () => !(await json(next)).view.running)
+  const review = await json(`${root}/memory`)
+  assert.equal((await send(`/api/shared/sessions/${session.id}`)).status, 404)
+  await json(chat, 'PATCH', { shared: true })
+  assert.equal(
+    (await send(`${root}/memory`, 'PATCH', { action: 'clear', confirmed: true, revision: review.revision })).status,
+    409,
+  )
+  assert.equal((await json(`/api/shared/sessions/${session.id}`)).messages.length, 2)
+  await json(chat, 'PATCH', { shared: false })
+  const path = 'notes/intro.md'
+  const file = `${root}/file?path=${path}`
+  const text = new TextEncoder().encode('你好 world')
+  await json(`${file}&hash=`, 'PUT', text)
+  assert.equal((await send(`${file}&hash=`, 'PUT', text)).status, 409)
+  assert.equal(await (await send(`${chat}/preview?path=${path}`)).text(), '你好 world')
+  assert.deepEqual((await json(`${chat}/files?dir=`)).entries, [{ name: 'notes', kind: 'folder' }])
+  const large = new Uint8Array(300_000).fill(42)
+  await json(`${root}/file?path=test.bin&hash=`, 'PUT', large)
+  assert.deepEqual(new Uint8Array(await (await send(`${root}/file?path=test.bin`)).arrayBuffer()), large)
+  assert.equal((await json('/api/computer')).projects.find((p) => p.id === project.id).version, 2)
+  const { upload } = await json(`${chat}/attachments/uploads`, 'POST', {
+    filename: 'hello.txt',
+    size: text.length,
+    mediaType: 'text/plain',
+  })
+  const url = `${chat}/attachments/uploads/${upload.id}`
+  await json(url, 'PATCH', text.slice(0, 4), { 'upload-offset': '0' })
+  assert.equal((await json(url)).upload.offset, 4)
+  const { attachment } = await json(url, 'PATCH', text.slice(4), { 'upload-offset': '4' })
+  assert.equal(await (await send(attachment.url)).text(), '你好 world')
+  assert.deepEqual((await json('/api/nodes')).nodes, [])
+  const pair = await json('/api/nodes/pair', 'POST')
+  assert.ok(pair.code && pair.expiresAt > Date.now())
+  await json(chat, 'DELETE')
+  assert.equal((await send(chat)).status, 404)
+  await json(`${chat}/restore`, 'POST')
+  assert.equal((await json(chat)).view.messages.length, 2)
+  const tmp = await mkdtemp(join(tmpdir(), 'bangent-cloud-'))
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const endpoint = (await mf.ready).origin
+  async function connect(name, code) {
+    const child = spawn('bun', ['deploy/cloudflare/device.mjs', join(tmp, name), endpoint, name], {
+      stdio: ['pipe', 'ignore', 'inherit'],
+    })
+    child.stdin.end(code)
+    t.after(() => {
+      child.kill()
+    })
+    const get = async () => (await json('/api/nodes')).nodes.find((n) => n.name === name)
+    await until(async () => (await get())?.online)
+    return (await get()).id
+  }
+  async function run(requestId, expected) {
+    const command = 'cat notes/intro.md >> result.txt; echo done'
+    const count = (await json(chat)).view.messages.length
+    const response = await send(`${chat}/bash`, 'POST', { requestId, command })
+    assert.equal(response.status, 202)
+    await until(async () => {
+      const { view } = await json(chat)
+      return !view.running && view.messages.length > count && view.messages.at(-1).role === 'bashExecution'
+    })
+    const jobs = (await json('/api/nodes')).jobs
+    assert.equal(jobs[0].state, 'succeeded', JSON.stringify(jobs[0]))
+    assert.match((await json(chat)).view.messages.at(-1).output, /done/)
+    assert.equal(await (await send(`${root}/file?path=result.txt`)).text(), expected)
+    await until(async () => !!(await json('/api/sessions')).sessions.find((row) => row.id === session.id)?.result)
+    const latest = (await json('/api/sessions')).sessions.find((row) => row.id === session.id).result
+    assert.equal((await send(`${chat}/result/ack`, 'POST', { resultId: latest.id })).status, 204)
+  }
+  const { hash } = (await json(`${root}/manifest`)).files.find((f) => f.path === path)
+  const target = { kind: 's3', path, hash }
+  damage = true
+  assert.equal((await send(`${root}/storage`, 'POST', target)).status, 409)
+  assert.equal(await (await send(file)).text(), '你好 world')
+  damage = false
+  await json(`${root}/storage`, 'POST', target)
+  assert.equal(bucket.size, 1)
+  assert.equal(await (await send(file)).text(), '你好 world')
+  await json(`${file}&hash=${hash}`, 'DELETE')
+  await json(`${file}&hash=`, 'PUT', text)
+  damage = true
+  assert.equal(await (await send(file)).text(), '你好 world')
+  damage = false
+  const first = await connect('first', pair.code)
+  const txt = new TextDecoder().decode(text)
+  await run('node-job-1', txt)
+  await json(`${root}/storage`, 'POST', { kind: 'volume', nodeId: first, storage: 'disk', path, hash })
+  assert.equal(await (await send(file)).text(), txt)
+  assert.equal((await send(`/api/nodes/${first}`, 'DELETE')).status, 409)
+  await json(`${root}/storage`, 'POST', { kind: 'cloud', path, hash })
+  await json(`/api/nodes/${first}`, 'DELETE')
+  assert.equal(await (await send(file)).text(), txt)
+  await connect('second', (await json('/api/nodes/pair', 'POST')).code)
+  await run('node-job-2', txt + txt)
+  const archive = join(tmp, 'archive')
+  const cli = async (url, ...args) =>
+    promisify(execFile)('bun', ['scripts/cloud-archive.ts', ...args], {
+      env: { ...process.env, BANGENT_URL: url, BANGENT_OWNER_EMAIL: email, BANGENT_OWNER_PASSWORD: password },
+    })
+  assert.ok((await cli(endpoint, 'list')).stdout.includes(`${project.id}\tHello`))
+  await cli(endpoint, 'backup', archive, project.id)
+  await cli(endpoint, 'verify', archive)
+  const restored = new Miniflare(convertV4MiniflareOptions(options))
+  t.after(() => restored.dispose())
+  await cli((await restored.ready).origin, 'restore', archive, 'Restored')
+  const login2 = await restored.dispatchFetch(origin + '/api/auth/login', {
+    method: 'POST',
+    headers: { origin },
+    body: JSON.stringify({ email, password }),
+  })
+  const cookie = login2.headers
+    .getSetCookie()
+    .map((c) => c.split(';')[0])
+    .join('; ')
+  const get = (path) =>
+    restored.dispatchFetch(origin + path, {
+      headers: { cookie, 'x-bangent-login-generation': login2.headers.get('x-bangent-login-generation') },
+    })
+  const snapshot = await (await get(chat)).json()
+  assert.equal(snapshot.view.messages.length, 4)
+  assert.equal(await (await get(`${chat}/preview?path=result.txt`)).text(), txt + txt)
+  assert.equal(await (await get(attachment.url)).text(), txt)
+  await assert.rejects(cli((await restored.ready).origin, 'restore', archive, 'Conflict'), /HTTP 409/)
+  await writeFile(join(archive, hash), 'not the backed-up file')
+  await assert.rejects(cli(endpoint, 'verify', archive), /Corrupt archive file/)
+  await promisify(execFile)('bun', ['deploy/cloudflare/legacy.mjs', tmp])
+  const legacy = join(tmp, 'legacy')
+  await promisify(execFile)('bun', ['scripts/cloud-archive.ts', 'legacy', legacy, '/workspace/Legacy'], {
+    env: {
+      ...process.env,
+      BANGENT_OLD_ROOT: '/workspace',
+      BANGENT_WORKSPACE_ROOT: join(tmp, 'projects'),
+      BANGENT_DATA: join(tmp, 'data'),
+    },
+  })
+  const manifest = JSON.parse(await readFile(join(legacy, 'manifest.json'), 'utf8'))
+  assert.deepEqual(
+    manifest.files.map((f) => f.path),
+    ['notes/hello.md'],
+  )
+  await cli((await restored.ready).origin, 'restore', legacy)
+  const previous = await (await get('/api/sessions/old-chat')).json()
+  assert.equal(previous.view.messages.at(-1).content[0].text, 'Old reply')
+  assert.equal(previous.draft, 'Next question')
+  assert.equal((await get('/api/shared/sessions/old-chat')).status, 404)
+  assert.equal(await (await get('/api/sessions/old-chat/attachments/old-file')).text(), 'note')
+  assert.equal((await (await get(`/api/projects/${previous.session.project}/brief`)).json()).body, 'Owner reviewed brief')
+  assert.equal((await (await get(`/api/projects/${previous.session.project}/default-count`)).json()).count, 1)
+  if (process.env.BANGENT_TEST_ALARMS === '1') {
+    const alarmAt = Date.now() + 130_000
+    let latest
+    do {
+      await delay(2000)
+      latest = await json(`${root}/memory`)
+    } while (!latest.memory.summary && Date.now() < alarmAt)
+    assert.match(latest.memory.summary, /Fake: Continue/)
+    assert.deepEqual(notices, ['有新回复 · New reply'])
+    const cleared = await json(`${root}/memory`, 'PATCH', {
+      action: 'forget',
+      source: `/s/${other.session.id}`,
+      confirmed: true,
+      revision: latest.revision,
+    })
+    assert.equal(cleared.status, 'empty')
+  }
+})

@@ -30,7 +30,7 @@ const redirect = (location: string) => new Response(null, { status: 302, headers
  * Decides a page request before any app HTML is rendered: `/setup` until the account exists, `/login?next=` without a live
  * session, and the app otherwise. Explicit reauthentication always serves the login page. Undefined means serve the page.
  */
-export function guardPage(request: Request, auth: AuthService, projectEntry?: (request: Request, search: string) => Response | undefined): Response | undefined {
+export function guardPage(request: Request, auth: Pick<AuthService, 'authenticate' | 'setupRequired' | 'ownerId'>, projectEntry?: (request: Request, search: string) => Response | undefined): Response | undefined {
   const url = new URL(request.url)
   const page = url.pathname
   const navigation = request.method === 'GET' || request.method === 'HEAD'

@@ -1,6 +1,7 @@
 import { encodeMemoryProject, foldedTranscript, memoryPageHeader, memoryProjectHeader, paths, richViewsHeader } from '@bangent/protocol';
 import type { AnswerAction, CurrentAnswer, FirstMemoryFrame, FollowUpAction, FollowUpsAnswer, Workbench } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
+import type { ComputerInfo, DeviceChoice, Devices, FileManifest, Pairing, Placement, ProjectBrief } from '@bangent/protocol'
 import type { MemoryPage } from './first-memory'
 import type { ChangeProjectDefault, ChangeProjectMemory, ProjectDefaultCount, ProjectDefaults, ProjectMemoryResult, ToolResult, TrustQuestion } from '@bangent/protocol'
 import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
@@ -183,6 +184,18 @@ export function createClient({ baseUrl = '', collections: lists, richViews, fetc
       me: (options?: CallOptions) => read<SignedIn>(paths.me, { ...options }),
     },
 
+    computer: {
+      info: (options?: CallOptions) => read<ComputerInfo>(paths.computer, options),
+      devices: (project?: string, options?: CallOptions) => read<Devices>(project ? `${paths.nodes}?project=${encodeURIComponent(project)}` : paths.nodes, options),
+      pair: () => read<Pairing>(paths.pair, { method: 'POST' }),
+      revoke: (id: string) => read<Ok>(paths.device(id), { method: 'DELETE' }),
+      stop: (job: string) => read<Ok>(paths.stopJob(job), { method: 'POST' }),
+      select: (project: string, selection: DeviceChoice) => read<{ selection: DeviceChoice }>(paths.selectDevice, jsonBody('POST', { ...selection, project })),
+      manifest: (id: string, options?: CallOptions) => read<FileManifest>(paths.manifest(id), options),
+      relocate: (id: string, path: string, hash: string, destination: Placement) => read<Ok>(paths.storage(id), jsonBody('POST', { path, hash, ...destination })),
+      brief: (id: string, options?: CallOptions) => read<ProjectBrief>(paths.brief(id), options),
+      saveBrief: (id: string, brief: ProjectBrief) => read<ProjectBrief>(paths.brief(id), jsonBody('PUT', brief)),
+    },
     settings: {
       get: (options?: CallOptions) => read<SettingsView>(paths.settings, { ...options }),
       diagnostics: (options?: CallOptions) => read<DiagnosticsReport>(paths.settingsDiagnostics, { ...options }),

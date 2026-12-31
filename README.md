@@ -2,7 +2,12 @@
 
 English · [简体中文](README.zh-CN.md)
 
-A self-hosted web client for [Pi](https://pi.dev), for one owner. Start a coding session from your phone, inspect tool calls and diffs, and reconnect while Pi keeps working. Bangent uses Pi's tools, extensions and session files. Pre-alpha.
+Bangent is a self-hosted personal computer for [Pi](https://pi.dev). Start from Web or Android, keep your projects and chats when a device goes offline and run commands on machines you own. One owner per installation. Pre-alpha.
+
+- **[Deploy on your Cloudflare account](docs/cloudflare.md)** for chat and project files without an always-on host. [Pair a device](docs/node.md) for Docker jobs, GPU or extra storage. No central service or Bangent account.
+- **[Run Docker Compose](#deploy)** on a single host for a persistent Linux sandbox, local Pi session files and CLI extensions. This remains an independent installation. [Migrate a project](docs/cloudflare.md#move-from-compose) only after backing it up.
+
+The operational examples below use Compose. Worker secrets, limits and supported tools are in the Cloudflare guide.
 
 ## See what needs you when you return
 

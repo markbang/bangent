@@ -3,7 +3,8 @@ import type { ImageContent, MemoryChange, UiAnswer } from '@bangent/protocol';
 import { contextStorage } from 'hono/context-storage'
 import { isAnswerAction, isAnswerEdit, maxPromptLength } from '../pi/current-answer'
 import { FirstMemory } from '../pi/first-memory'
-import { memoryResponses } from './memory-responses'
+import { memoryResponses } from '@bangent/internal/memory-stream'
+import { memoryTitle } from './project-memory'
 import type { Context } from 'hono';
 import { readFileSync } from 'node:fs'
 import { ApiError, jsonCached, readJson } from '@bangent/internal/http'
@@ -23,7 +24,7 @@ function isMemoryChange(value: unknown): value is MemoryChange {
 
 export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: RouteDeps, { ownerSessions, summary, rail, rowOf, hostOf, liveOf }: SessionAccess) {
   const { hosts } = pi
-  const responses = memoryResponses(pi.memory, pi.redact)
+  const responses = memoryResponses(pi.memory, title => memoryTitle(title, pi.redact))
   const scope = contextStorage()
   app.post('/api/sessions/:id/memory-check', async c => {
     const row = rowOf(c)

@@ -1,0 +1,7 @@
+{
+  "name": "@bangent/node",
+  "private": true,
+  "type": "module",
+  "bin": { "bangent-node": "./src/cli.ts" },
+  "scripts": { "start": "bun src/cli.ts start" }
+}

@@ -22,6 +22,7 @@ export const modelKey = ({ provider, id }: ModelRef): string => `${provider}/${i
 
 /** `GET /api/settings`: what Pi makes of its agent directory. Never a key. */
 export type SettingsView = {
+  computer?: boolean
   provider: ProviderName
   status: ProviderStatus
   /** `provider/id` a new Pi chat starts on, when Pi has one. */
@@ -61,6 +62,7 @@ export type PiExtensionList = { extensions: Array<PiExtension> }
 
 /** `GET /api/config`. Never a key. */
 export type ServerConfig = {
+  computer?: boolean
   provider: ProviderName
   requestedProvider: ProviderName
   status: ProviderStatus

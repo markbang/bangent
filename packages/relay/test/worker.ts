@@ -1,0 +1,112 @@
+import { DurableObject } from 'cloudflare:workers'
+import { RelayDO } from '../src/index'
+import { chunkSize, decode, encode } from '../src/wire'
+import type { Entry, RunInput, VolumeRequest } from '../src/wire'
+
+export { RelayDO }
+interface Env {
+  TEST_KEY: string
+  RELAY: DurableObjectNamespace<RelayDO>
+  WORKSPACES: DurableObjectNamespace<WorkspaceFixture>
+}
+
+async function entry(path: string, data: Uint8Array, executable?: boolean): Promise<Entry> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', data))
+  const hash = Array.from(bytes, (x) => x.toString(16).padStart(2, '0')).join('')
+  return { path, size: data.length, hash, executable }
+}
+
+// External workspace contract. Deliberately strict offsets expose duplicate writes on reconnect.
+export class WorkspaceFixture extends DurableObject<Env> {
+  readonly #files = new Map<string, Entry>()
+  readonly #chunks = new Map<string, Uint8Array>()
+  readonly #staged = new Map<string, Uint8Array>()
+  #lease?: string
+  #version = 0
+  #reads = 0
+  #writes = 0
+  #cold?: VolumeRequest
+
+  async seed(data: string, cold?: VolumeRequest): Promise<void> {
+    const bytes = new TextEncoder().encode(data)
+    this.#files.set('seed', await entry('seed', bytes))
+    this.#chunks.set('seed', bytes)
+    this.#cold = cold
+    this.#version++
+  }
+  stats() { return { reads: this.#reads, stages: this.#writes, lease: this.#lease, files: [...this.#files.values()] } }
+  checkout(key: string) {
+    if (this.#lease && this.#lease !== key) { throw new Error('Busy') }
+    this.#lease = key
+    return { version: this.#version, files: [...this.#files.values()] }
+  }
+  renew(key: string) { if (key !== this.#lease) { throw new Error('No lease') } }
+  async readChunk(key: string, path: string, offset: number) {
+    this.renew(key)
+    this.#reads++
+    if (path === 'seed' && this.#cold) {
+      return this.env.RELAY.getByName('owner').volume({ ...this.#cold, data: undefined, op: 'read', offset })
+    }
+    const result = this.#chunks.get(path)?.slice(offset, offset + chunkSize)
+    if (!result) { throw new Error('Missing') }
+    return result
+  }
+  stage(key: string, path: string, offset: number, data: Uint8Array) {
+    this.renew(key)
+    this.#writes++
+    const prior = this.#staged.get(path) ?? new Uint8Array()
+    if (prior.length !== offset) { throw new Error('Bad chunk order') }
+    const next = new Uint8Array(data.length + offset)
+    next.set(prior)
+    next.set(data, offset)
+    this.#staged.set(path, next)
+  }
+  async commit(key: string, version: number, changes: Array<Entry>, removed: Array<string>) {
+    this.renew(key)
+    if (version !== this.#version) { throw new Error('Conflict') }
+    for (const file of changes) {
+      const data = this.#staged.get(file.path)
+      if (!data || data.length !== file.size || (await entry(file.path, data)).hash !== file.hash) { throw new Error('Wrong hash') }
+    }
+    for (const path of removed) { this.#files.delete(path); this.#chunks.delete(path) }
+    for (const file of changes) {
+      this.#files.set(file.path, file)
+      const data = this.#staged.get(file.path)
+      if (data) { this.#chunks.set(file.path, data) }
+    }
+    this.abort(key)
+    return ++this.#version
+  }
+  abort(key: string) { if (this.#lease === key) { this.#lease = undefined; this.#staged.clear() } }
+}
+
+// Test-only RPC adapter on an ephemeral loopback Worker. Production exposes no execution route.
+export default {
+  async fetch(request: Request, env: Env) {
+    const url = new URL(request.url)
+    if (!url.pathname.startsWith('/api/node/') && (!env.TEST_KEY || request.headers.get('X-Test-Key') !== env.TEST_KEY)) {
+      return new Response('Unauthorized', { status: 401 })
+    }
+    const relay = env.RELAY.getByName('owner')
+    const store = env.WORKSPACES.getByName('example')
+    if (url.pathname.startsWith('/api/')) { return relay.fetch(request) }
+    try {
+      switch (url.pathname) {
+        case '/seed': {
+          const { data, cold } = await request.json<{ data: string; cold?: VolumeRequest }>()
+          await store.seed(data, cold)
+          return Response.json(true)
+        }
+        case '/stats': return Response.json(await store.stats())
+        case '/run': return Response.json(await relay.run(await request.json<RunInput>()))
+        case '/start': return Response.json(await relay.start(await request.json<RunInput>()))
+        case '/volume': {
+          const input = await request.json<VolumeRequest>()
+          const bytes = await relay.volume({ ...input, data: input.data === undefined ? undefined : decode(input.data) })
+          return Response.json(encode(bytes))
+        }
+        default: return new Response('Unknown', { status: 404 })
+      }
+    } catch { return new Response('Rejected', { status: 409 }) }
+  },
+} satisfies ExportedHandler<Env>

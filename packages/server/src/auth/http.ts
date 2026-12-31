@@ -51,7 +51,7 @@ export function loginChanged(c: Context) {
 }
 
 /** A cookie write must belong to the same login as the initiating client, even when replacing that login. */
-export function requireOwner(auth: AuthService, access?: PlatformAccess): MiddlewareHandler<AuthEnv> {
+export function requireOwner(auth: Pick<AuthService, 'authenticate' | 'owner' | 'ownerId'>, access?: PlatformAccess): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
     if (c.req.path.startsWith('/api/auth/')) {c.header('cache-control', 'no-store')}
     const authorization = c.req.header('authorization')

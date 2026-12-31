@@ -77,7 +77,6 @@ const styles = create({
     borderColor: {
       default: color.hairline,
       '@media (prefers-contrast: more)': color.fieldEdge,
-      ':has(textarea:focus-visible)': 'transparent',
     },
     borderRadius: radius.xl,
     boxShadow: shadow.lift,
