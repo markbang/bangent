@@ -10,7 +10,7 @@ Amends: 0001 (stack) — its "Base UI for every standard widget" and "UI SDK onl
 
 ## Decision
 
-- **UI SDK is the only widget runtime.** `packages/ui` wraps `@ui-sdk/react` once; `@base-ui/react` is removed. `apps/web` still imports neither (`apps/web/test/page-imports.test.ts`).
+- **UI SDK is the only widget runtime.** `packages/ui` wraps `@ui-sdk/react` once; `@base-ui/react` is removed. `apps/web` still imports neither (enforced by `oxlint.config.ts`).
 - **No portals.** Popups open where they are rendered, so a `ThemeScope` or `Sheet` colours them by inheritance; `PortalHost` and `SheetHost` are gone.
 - **Our styles own appearance.** UI SDK's own CSS (`web.css`) is not imported; StyleX positions and paints every part, including centering the dialog.
 - **The model picker keeps its semantics.** Its search popup stays a `dialog` holding a combobox and a listbox, so the trigger keeps `aria-haspopup="dialog"`; it filters with the same `fuzzyScore` ranking through the combobox's `filter`.

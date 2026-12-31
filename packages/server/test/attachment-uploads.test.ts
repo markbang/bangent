@@ -1,52 +1,24 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ApiErrorBody, AttachmentChunkAnswer, AttachmentUploadAnswer, SessionAnswer } from '@bangent/protocol'
+import type { ApiErrorBody, AttachmentChunkAnswer, AttachmentUploadAnswer } from '@bangent/protocol'
 import { maxAttachmentBytes } from '@bangent/protocol'
-import { AttachmentStore } from '../../agent/src/attachments/attachment-store'
-import { AuthService } from '../src/auth/auth'
-import { SessionStore } from '../../agent/src/sessions/session-store'
-import { UsageStore } from '../../agent/src/usage/usage-store'
-import { signedIn, ownerEmail, ownerPassword } from './auth/helpers'
-import { idlePi, parseTestBody, testApp } from './helpers'
+import { boot, cleanup, parseTestBody, tempBase } from './helpers'
+import type { Booted } from './helpers'
 
-const origin = 'http://localhost'
-const closers: Array<() => void | Promise<void>> = []
-const dirs: Array<string> = []
+let instance: Booted
 
-afterEach(async () => {
-  for (const close of closers.splice(0).reverse()) {await close()}
-  for (const dir of dirs.splice(0)) {rmSync(dir, { recursive: true, force: true })}
+beforeAll(async () => {instance = await boot(tempBase())})
+afterAll(async () => {
+  await instance?.close()
+  cleanup()
 })
 
-/** A server with a signed-in owner and no Pi: resumable uploads never start one. */
-async function server() {
-  const dir = mkdtempSync(join(tmpdir(), 'bangent-uploads-'))
-  dirs.push(dir)
-  const path = join(dir, 'bangent.sqlite')
-  const root = join(dir, 'attachments')
-  const auth = new AuthService({ path })
-  const sessions = new SessionStore({ path })
-  const attachments = new AttachmentStore({ path, root })
-  const usage = new UsageStore({ path })
-  const pi = idlePi(join(dir, 'projects'), join(dir, 'agent'))
-  closers.push(() => auth.close(), () => sessions.close(), () => attachments.close(), () => usage.close(), () => void pi.close())
-  const application = testApp({ auth, pi, sessions, attachments, usage })
-
-  await auth.setup({ email: ownerEmail, password: ownerPassword })
-  const login = await auth.login({ email: ownerEmail, password: ownerPassword, ip: 'test' })
-  if (!login.ok) {throw new Error(`server: signing in failed (${login.reason})`)}
-  const app = signedIn(application, login.session)
-  const send = (method: string, path: string, init: RequestInit = {}) => app.fetch(new Request(`${origin}${path}`, { method, ...init }))
-  const call = async <T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
-    const response = await send(method, path, body === undefined ? { headers } : { headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
-    const text = await response.text()
-    return { status: response.status, body: parseTestBody<T>(text) }
-  }
-  const session = await call<SessionAnswer>('POST', '/api/sessions', {})
-  if (session.status !== 201) {throw new Error(`server: creating a session answered ${session.status}`)}
-  const id = session.body.session.id
+async function server(sessionId?: string) {
+  const { app, call, base } = instance
+  const id = sessionId ?? await instance.session()
+  const root = join(base, 'data', 'attachments')
+  const send = (method: string, path: string, init: RequestInit = {}) => app.fetch(new Request(`http://localhost${path}`, { method, ...init }))
 
   return {
     id,
@@ -71,7 +43,7 @@ const answer = async <T = AttachmentChunkAnswer>(response: Response) => ({ statu
 describe('resumable attachment uploads', () => {
   test('a file arrives in chunks and becomes one attachment with the same id', async () => {
     const s = await server()
-    const begun = await s.begin(11, 'notes.txt', 'text/plain')
+    const begun = await s.begin(11, '../../notes.txt', 'text/plain; charset=utf-8')
     expect(begun.status).toBe(201)
     const uploadId = begun.body.upload.id
     expect(begun.body.upload).toMatchObject({ id: uploadId, filename: 'notes.txt', mediaType: 'text/plain', size: 11, offset: 0 })
@@ -82,6 +54,8 @@ describe('resumable attachment uploads', () => {
     expect(second.status).toBe(201)
     expect(second.body.attachment).toMatchObject({ id: uploadId, filename: 'notes.txt', mediaType: 'text/plain', size: 11, url: `/api/sessions/${s.id}/attachments/${uploadId}` })
 
+    expect(second.body.offset).toBe(11)
+    expect((await s.state(uploadId)).status).toBe(404)
     const downloaded = await s.download(uploadId)
     expect(downloaded.status).toBe(200)
     expect(await downloaded.text()).toBe('hello notes')
@@ -90,18 +64,20 @@ describe('resumable attachment uploads', () => {
     expect(existsSync(join(s.root, s.id, uploadId))).toBe(true)
   })
 
-  test('a dropped upload resumes from the offset the server reports', async () => {
-    const s = await server()
-    const uploadId = (await s.begin(9)).body.upload.id
-    expect((await s.append(uploadId, bytes('abc'))).status).toBe(202)
+  test('a dropped upload resumes from the reported offset after a server restart', async () => {
+    const first = await server()
+    const uploadId = (await first.begin(9)).body.upload.id
+    expect((await first.append(uploadId, bytes('abc'))).status).toBe(202)
 
+    await instance.close()
+    instance = await boot(instance.base)
+    const s = await server(first.id)
     const resumed = (await s.state(uploadId)).body.upload
     expect(resumed).toMatchObject({ id: uploadId, size: 9, offset: 3 })
     const rest = await answer(await s.append(uploadId, bytes('defghi'), resumed.offset))
     expect(rest.status).toBe(201)
-
-    const again = (await s.state(uploadId)).status
-    expect(again).toBe(404)
+    expect(rest.body.attachment).toMatchObject({ id: uploadId, size: 9 })
+    expect((await s.state(uploadId)).status).toBe(404)
     expect(await (await s.download(uploadId)).text()).toBe('abcdefghi')
   })
 
@@ -230,23 +206,11 @@ describe('resumable attachment uploads', () => {
     expect((await s.state('00000000-0000-4000-8000-000000000000')).status).toBe(404)
     expect((await s.state('not-a-uuid')).status).toBe(404)
     expect((await s.append('not-a-uuid', bytes('ab'), 0)).status).toBe(404)
-    const other = (await s.call<SessionAnswer>('POST', '/api/sessions', {})).body.session.id
+    const other = await instance.session()
     const foreign = await s.send('PATCH', `/api/sessions/${other}/attachments/uploads/${uploadId}`, {
       headers: { 'content-type': 'application/octet-stream', 'upload-offset': '0' },
       body: bytes('ab'),
     })
     expect(foreign.status).toBe(404)
-  })
-
-  test('the upload survives a restart of the store: a resumed chunk lands in the same file', async () => {
-    const s = await server()
-    const uploadId = (await s.begin(6)).body.upload.id
-    await s.append(uploadId, bytes('abc'), 0)
-
-    const reopened = new AttachmentStore({ path: join(s.root, '..', 'bangent.sqlite'), root: s.root })
-    closers.push(() => reopened.close())
-    expect(reopened.uploadState(s.id, uploadId)?.offset).toBe(3)
-    expect(reopened.appendUpload({ sessionId: s.id, uploadId, chunk: bytes('def'), offset: 3 }).attachment?.size).toBe(6)
-    expect(readFileSync(join(s.root, s.id, uploadId), 'utf8')).toBe('abcdef')
   })
 })

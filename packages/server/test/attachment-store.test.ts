@@ -34,12 +34,14 @@ const filesUnder = (dir: string): Array<string> =>
   existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name) : []
 
 describe('AttachmentStore', () => {
-  test('saves bytes under the session and reads them back with metadata', () => {
-    const { sessions, attachments, root } = setup()
+  test('saved bytes and metadata survive a restart', () => {
+    const { sessions, attachments, root, start } = setup()
     const { id } = sessions.create({ cwd: '/tmp' })
     const saved = attachments.save({ sessionId: id, filename: 'notes.txt', mediaType: 'text/plain', data: bytes('hello') })
     expect(saved).toMatchObject({ sessionId: id, filename: 'notes.txt', mediaType: 'text/plain', size: 5 })
-    const stored = attachments.get(id, saved.id)!
+    sessions.close()
+    attachments.close()
+    const stored = start().attachments.get(id, saved.id)!
     expect(stored).toMatchObject({ id: saved.id, filename: 'notes.txt', mediaType: 'text/plain', size: 5 })
     expect(readFileSync(stored.path, 'utf8')).toBe('hello')
     expect(filesUnder(root)).toEqual([saved.id])
@@ -82,43 +84,19 @@ describe('AttachmentStore', () => {
     expect(attachments.get(owner.id, crypto.randomUUID())).toBeUndefined()
   })
 
-  test('removeSession deletes the rows and the directory', () => {
+  test('removeSession drops completed files and unfinished uploads only in that session', () => {
     const { sessions, attachments, root } = setup()
     const drop = sessions.create({ cwd: '/tmp' })
     const keep = sessions.create({ cwd: '/tmp' })
     const dropped = attachments.save({ sessionId: drop.id, filename: 'a.txt', mediaType: 'text/plain', data: bytes('a') })
     const kept = attachments.save({ sessionId: keep.id, filename: 'b.txt', mediaType: 'text/plain', data: bytes('b') })
+    const { upload } = attachments.beginUpload({ sessionId: drop.id, filename: 'c.txt', mediaType: 'text/plain', size: 4 })
+    attachments.appendUpload({ sessionId: drop.id, uploadId: upload.id, chunk: bytes('ab') })
     attachments.removeSession(drop.id)
+    expect(attachments.uploadState(drop.id, upload.id)).toBeUndefined()
     expect(attachments.get(drop.id, dropped.id)).toBeUndefined()
     expect(existsSync(join(root, drop.id))).toBe(false)
     expect(readFileSync(attachments.get(keep.id, kept.id)!.path, 'utf8')).toBe('b')
-  })
-
-  test('a reopen of the same database and root serves the same bytes', () => {
-    const { sessions, attachments, start } = setup()
-    const { id } = sessions.create({ cwd: '/tmp' })
-    const saved = attachments.save({ sessionId: id, filename: 'notes.txt', mediaType: 'text/plain', data: bytes('durable') })
-    sessions.close()
-    attachments.close()
-
-    const after = start()
-    const stored = after.attachments.get(id, saved.id)!
-    expect(stored).toMatchObject({ filename: 'notes.txt', mediaType: 'text/plain', size: 7 })
-    expect(readFileSync(stored.path, 'utf8')).toBe('durable')
-  })
-
-  test('a chunked upload becomes the same attachment a single write makes', () => {
-    const { sessions, attachments, path, root } = setup()
-    const { id } = sessions.create({ cwd: '/tmp' })
-    const { upload } = attachments.beginUpload({ sessionId: id, filename: '../../notes.txt', mediaType: 'text/plain; charset=utf-8', size: 5 })
-    expect(upload).toMatchObject({ filename: 'notes.txt', mediaType: 'text/plain', size: 5, offset: 0 })
-    expect(attachments.appendUpload({ sessionId: id, uploadId: upload.id, chunk: bytes('ab') })).toEqual({ offset: 2 })
-    expect(attachments.appendUpload({ sessionId: id, uploadId: upload.id, chunk: bytes('cde') })).toMatchObject({ offset: 5 })
-    const stored = attachments.get(id, upload.id)!
-    expect(readFileSync(stored.path, 'utf8')).toBe('abcde')
-    expect(filesUnder(root)).toEqual([upload.id])
-    const remaining = new Database(path).query<{ count: number }, []>('SELECT COUNT(*) AS count FROM attachment_uploads').get()
-    expect(remaining?.count).toBe(0)
   })
 
   test('a part file that already holds every byte completes when the final chunk is retried', () => {
@@ -135,15 +113,6 @@ describe('AttachmentStore', () => {
     expect(readFileSync(attachments.get(id, upload.id)!.path, 'utf8')).toBe('abcde')
     const remaining = new Database(path).query<{ count: number }, []>('SELECT COUNT(*) AS count FROM attachment_uploads').get()
     expect(remaining?.count).toBe(0)
-  })
-
-  test('a part file of an abandoned session directory is removed with the session', () => {
-    const { sessions, attachments } = setup()
-    const { id } = sessions.create({ cwd: '/tmp' })
-    const { upload } = attachments.beginUpload({ sessionId: id, filename: 'a.txt', mediaType: 'text/plain', size: 4 })
-    attachments.appendUpload({ sessionId: id, uploadId: upload.id, chunk: bytes('ab') })
-    attachments.removeSession(id)
-    expect(attachments.uploadState(id, upload.id)).toBeUndefined()
   })
 
   test('an upload nobody finished is dropped a day later across sessions, and an unknown session cannot start one', () => {

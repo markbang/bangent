@@ -1652,7 +1652,7 @@ test('rename rolls back and a visited transcript renders before its snapshot', a
     const browser: Window = window
     const original = browser.fetch
     browser.fetch = (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input, location.href)
+      const url = new URL(typeof input === 'object' && 'url' in input ? input.url : input, location.href)
       if (url.pathname === `/api/sessions/${id}` && url.searchParams.has('compact')) {
         headings.push(document.querySelector('main h1')?.textContent)
       }

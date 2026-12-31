@@ -18,4 +18,6 @@
 
 ## Tests
 
-Integration tests call `app.fetch(new Request(...))` with `BANGENT_PROVIDER=fake`: no ports, no Docker. No snapshot tests.
+- Default to integration tests through public interfaces. Use real components and fake only external boundaries. Call `app.fetch(new Request(...))` with `BANGENT_PROVIDER=fake`: no ports, no Docker.
+- Run existing coverage first. Add a test only for a distinct regression risk, not for each function or layer.
+- Reserve unit tests for isolated algorithms, state transitions and edge cases. No snapshot tests. See [Choosing a test](CONTRIBUTING.md#tests).

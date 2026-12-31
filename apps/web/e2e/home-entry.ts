@@ -112,13 +112,7 @@ export async function hold(page: Page, read: HomeRead, project?: string, refresh
   }
 }
 
-type Picker = {
-  trigger: number; controlsId: string | null; expanded: Array<number>
-  contentId: string; role: string | null; roots: Array<number>
-  searchId: string; searchControls: string | null
-  inputs: Array<{ node: number; owner: number; id: string }>
-  listId: string; lists: Array<number>; controllers: Array<number>; roles: Array<number>
-}
+type Picker = { contentId: string; search: number; list: number }
 type Layer = { click: number; root: number; backdrop?: number; frozen: Array<number>; picker?: Picker }
 type Probe = 'direct' | { front: number; under: number; frozen?: number; hit: string }
 type Box = { x: number; y: number; width: number; height: number }
@@ -140,10 +134,10 @@ type Target = Box & {
     iconWidth: number; paddingRight: number; borderRight: number
   }
 }
-type Coverage = { at: number; pixels: number; original: number; retained: number; covered: number; foreign: number }
 type Intent = 'tools' | 'review' | 'answer'
 type Frame = {
   at: number
+  modelHits?: { original: number; retained: number; covered: number; foreign: number }
   intent?: Intent
   typed: string
   targets: Record<string, Target>
@@ -163,14 +157,14 @@ type Action = {
 }
 declare global {
   interface Window {
-    homeEntry: { frames: Array<Frame>; actions: Array<Action>; modelHits: Array<Coverage>; intent?: Intent }
+    homeEntry: { frames: Array<Frame>; actions: Array<Action>; intent?: Intent }
     homeNode: (el: Element | null) => number
   }
 }
 
 // Install before navigation. Keep only changes, including a one-frame loss of a previously hittable target.
 export function observeHome() {
-  const log: Window['homeEntry'] = { frames: [], actions: [], modelHits: [] }
+  const log: Window['homeEntry'] = { frames: [], actions: [] }
   window.homeEntry = log
   const recent = 'recent-session-row'
   const name = (el: Element | null) => {
@@ -210,27 +204,31 @@ export function observeHome() {
         ...('clientX' in event && { x: event.clientX, y: event.clientY }) })
     }, true)
   }
-  const pickerParts = (root: Element, trigger: Element) => {
+  const pickerParts = (root: Element, trigger: Element, issues: Array<string>) => {
     if (!root.matches('[data-slot="combobox-content"]') || !trigger.matches('button[data-slot="combobox-trigger"][aria-expanded="true"]')) {return}
     const search = root.querySelector(':scope > div > input[data-slot="combobox-input"][role="combobox"][aria-expanded="true"]')
     const list = root.querySelector(':scope > [data-slot="combobox-list"][role="listbox"]')
-    if (!root.id || !search?.id || !list?.id) {return}
-    const members = (selector: string) => [...document.querySelectorAll(selector)].map(node)
-    const inputs = '[data-slot="combobox-input"],[role="combobox"]'
-    // Include duplicates of the SDK IDs, even if they have no slot or role.
-    const picker: Picker = {
-      trigger: node(trigger), controlsId: trigger.getAttribute('aria-controls'),
-      expanded: members(`:is([data-slot="combobox-trigger"],${inputs})[aria-expanded="true"]`),
-      contentId: root.id, role: root.getAttribute('role'), roots: members(`:popover-open,#${CSS.escape(root.id)}`),
-      searchId: search.id, searchControls: search.getAttribute('aria-controls'),
-      inputs: [...document.querySelectorAll(`${inputs},#${CSS.escape(search.id)}`)].map(el => ({
-        node: node(el), owner: node(el.closest(content)), id: el.id,
-      })),
-      listId: list.id, lists: members(`[data-slot="combobox-list"],#${CSS.escape(list.id)}`),
-      controllers: members(`[aria-controls~="${CSS.escape(root.id)}"],[aria-controls~="${CSS.escape(list.id)}"]`),
-      roles: members(overlay),
+    const id = /^(ui-sdk-\S+)-content$/.exec(root.id)?.[1]
+    if (!id || search?.id !== `${id}-input` || list?.id !== `${id}-list`) {return}
+    // Both controls switch from the content to the list when the list registers.
+    const listed = root.matches('[role="presentation"]')
+    const controlled = listed ? list : root
+    const only = (selector: string, ...expected: Array<Element>) => {
+      const elements = document.querySelectorAll(selector)
+      if (elements.length === expected.length && expected.every((el, i) => elements[i] === el)) {return true}
+      issues.push(`Picker ${selector}: expected nodes ${expected.map(node)}, found ${[...elements].map(node)}`)
+      return false
     }
-    return { picker, list }
+    const inputs = '[data-slot="combobox-input"],[role="combobox"]'
+    if ((!listed && !root.matches('[role="listbox"]')) || trigger.getAttribute('aria-controls') !== controlled.id
+      || search.getAttribute('aria-controls') !== controlled.id
+      || !only(`:popover-open,#${CSS.escape(root.id)}`, root)
+      || !only(`:is(${content}) :is(${inputs}),#${CSS.escape(search.id)}`, search)
+      || !only(`[data-slot="combobox-list"],#${CSS.escape(list.id)}`, list)
+      || !only(`:is([data-slot="combobox-trigger"],${inputs})[aria-expanded="true"]`, trigger, search)
+      || !only(`[aria-controls~="${CSS.escape(root.id)}"],[aria-controls~="${CSS.escape(list.id)}"]`, trigger, search)
+      || !only(overlay, ...(listed ? [list] : [root, list]))) {return}
+    return { contentId: root.id, search: node(search), list: node(list) }
   }
   // A portal's backdrop is a sibling, not a descendant. Only peel off the one open pair.
   const foreground = (issues: Array<string>) => {
@@ -242,12 +240,10 @@ export function observeHome() {
     const modal = root?.matches('[role="dialog"][aria-modal="true"]')
     const controlsId = press?.trigger.getAttribute('aria-controls')
     const controlled = controlsId ? document.getElementById(controlsId) : null
-    const parts = !modal && root && press ? pickerParts(root, press.trigger) : undefined
-    const picker = parts?.picker
+    const picker = !modal && root && press ? pickerParts(root, press.trigger, issues) : undefined
     const paired = modal ? backdrop?.matches(':popover-open') && backdrop.parentElement === root.parentElement
-      : !backdrop && !!picker && picker.searchControls === controlsId && (controlled === root || controlled === parts?.list)
-    const list = modal ? controlled : parts?.list
-    if (!press || !root?.matches(':popover-open') || !paired || extra || second || [...roles].some(el => el !== root && el !== list)) {
+      && [...roles].every(el => el === root || el === controlled) : !backdrop && !!picker
+    if (!press || !root?.matches(':popover-open') || !paired || extra || second) {
       issues.push(`Unbound foreground: ${JSON.stringify({ click: press?.click, modal, controlsId, paired, picker,
         roots: [...document.querySelectorAll(`${content},${mask}`)].map(el => [node(el), el.getAttribute('data-slot'), el.matches(':popover-open')]),
         roles: [...roles].map(el => [node(el), el.getAttribute('role')]) })}`)
@@ -264,7 +260,7 @@ export function observeHome() {
   // no old pixel may change hands, and even those corners must never hit a neighbour.
   let model: Box | undefined
   const hot = new Set<number>()
-  const checkModel = (button: Element, box: Box, at: number, front: ReturnType<typeof foreground>) => {
+  const checkModel = (button: Element, box: Box, front: ReturnType<typeof foreground>) => {
     const initial = !model
     model ??= box
     let retained = 0
@@ -284,7 +280,7 @@ export function observeHome() {
         } else if (hit) {foreign++}
       }
     }
-    log.modelHits.push({ at, pixels: pixel, original: hot.size, retained, covered, foreign })
+    return { original: hot.size, retained, covered, foreign }
   }
   const measureModel = (button: Element, x: number, issues: Array<string>) => {
     const label = button.getAttribute('title') ?? ''
@@ -358,11 +354,11 @@ export function observeHome() {
     const key = JSON.stringify(frame)
     if (key !== last) {
       const at = performance.now()
-      log.frames.push({ at, ...frame })
       last = key
       const box = targets['model-button']
       const button = document.querySelector('[data-testid="model-button"]')
-      if (!frame.loadingProject && button && box?.enabled && box.visible) {checkModel(button, box, at, front)}
+      const modelHits = !frame.loadingProject && button && box?.enabled && box.visible ? checkModel(button, box, front) : undefined
+      log.frames.push({ at, ...frame, modelHits })
     }
     requestAnimationFrame(sample)
   }
@@ -501,35 +497,14 @@ function checkHits(current: Target, name: string, frame: Frame, where: string) {
   }
 }
 
-function checkPicker(layer: Layer, action: Action, at: string) {
-  const { picker, root } = layer
-  const { node, search, list } = action
-  if (!picker || !node || !search || !list || layer.backdrop || action.target !== 'model-button') {throw new Error(`Missing model picker evidence ${at}`)}
-  expect(new Set([node, root, search, list]).size, at).toBe(4)
-  const id = /^(ui-sdk-\S+)-content$/.exec(picker.contentId)?.[1]
-  expect(id, at).toBeDefined()
-  // UI SDK redirects both controls from content to list when ComboboxList registers.
-  const listed = picker.role === 'presentation'
-  const controlsId = `${id}-${listed ? 'list' : 'content'}`
-  const { inputs, ...binding } = picker
-  // Search ownership is local; ID uniqueness, expansion and control relations are document-wide.
-  expect(inputs.filter(input => input.owner !== 0 || input.id === picker.searchId), at)
-    .toEqual([{ node: search, owner: root, id: picker.searchId }])
-  expect(binding, at).toEqual({
-    trigger: node, controlsId, expanded: [node, search],
-    contentId: `${id}-content`, role: listed ? 'presentation' : 'listbox', roots: [root],
-    searchId: `${id}-input`, searchControls: controlsId, listId: `${id}-list`, lists: [list],
-    controllers: [node, search], roles: listed ? [list] : [root, list],
-  })
-}
-
-export function checkEntry(entry: Window['homeEntry'], url: string, cold = false) {
+function checkEntry(entry: Window['homeEntry'], url: string, cold: boolean) {
   const anchors = new Map<string, Target>()
   const notice = new Map<string, number>()
   let focused = false
   let retired = false
   let readyModel: Pick<Target, 'width' | 'labelWidth'> | undefined
-  const { actions, frames: log, modelHits } = entry
+  const { actions, frames: log } = entry
+  let swept = false
   const openings = actions.filter(action => action.opened !== undefined)
   let seen = 0
   let previous: Frame | undefined
@@ -543,7 +518,9 @@ export function checkEntry(entry: Window['homeEntry'], url: string, cold = false
     expect(frame.popup, at).toBe(!!layer)
     if (layer) {
       const action = actions[layer.click]
-      if (!layer.backdrop || layer.picker || action.target === 'model-button') {checkPicker(layer, action, at)}
+      if (layer.picker) {
+        expect(action, at).toMatchObject({ target: 'model-button', search: layer.picker.search, list: layer.picker.list })
+      } else {expect(action.target, at).not.toBe('model-button')}
       if (previous?.layer) {
         expect(layer.click, at).toBe(previous.layer.click)
         expect(layer.root, at).toBe(previous.layer.root)
@@ -582,6 +559,15 @@ export function checkEntry(entry: Window['homeEntry'], url: string, cold = false
       expect(current, where).toBeDefined()
       let width = first.width
       if (name === 'model-button') {
+        if (!frame.loadingProject && current.enabled) {
+          const hits = frame.modelHits
+          if (!hits) {throw new Error(`Missing model pixel sweep ${at}`)}
+          expect(hits.original, where).toBeGreaterThan(0)
+          if (!layer) {expect(hits.covered, where).toBe(0)}
+          expect(hits.retained + hits.covered, where).toBe(hits.original)
+          expect(hits.foreign, where).toBe(0)
+          swept = true
+        }
         width = checkModelLabel(first, current, where)
         if (current.label === 'Fake 1 · fake') {readyModel ??= { width, labelWidth: current.labelWidth }}
         if (readyModel) {expect(current, where).toMatchObject({ label: 'Fake 1 · fake', ...readyModel })}
@@ -610,15 +596,6 @@ export function checkEntry(entry: Window['homeEntry'], url: string, cold = false
     expect(anchors.has(name), `Missing initial target: ${name}`).toBe(true)
   }
   expect(readyModel).toBeDefined()
-  expect(modelHits.length).toBeGreaterThan(0)
-  const measured = log.filter(frame => !frame.loadingProject && frame.targets['model-button']?.enabled && frame.targets['model-button'].visible)
-  expect(modelHits.map(sample => sample.at)).toEqual(measured.map(frame => frame.at))
-  for (const [i, sample] of modelHits.entries()) {
-    const where = `model pixels at ${sample.at}ms`
-    expect(sample.original, where).toBeGreaterThan(0)
-    if (!measured[i].layer) {expect(sample.covered, where).toBe(0)}
-    expect(sample.retained + sample.covered, where).toBe(sample.original)
-    expect(sample.foreign, where).toBe(0)
-  }
+  expect(swept, 'Missing model pixel sweep').toBe(true)
   return anchors.get('composer-input')
 }

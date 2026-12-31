@@ -286,14 +286,6 @@ function outcomes(entries: Array<Transfer>) {
     [`${item.status}:${item.worker}:${ended(item)}`] : []).sort().join(',')
 }
 
-export function checkVisit(visit: { navigation: boolean; committed: boolean; first: boolean; held: boolean; resumed?: boolean }) {
-  requireIdle(visit.navigation, 'visit.navigation')
-  requireIdle(visit.committed, 'visit.commit')
-  requireIdle(visit.first, 'follow.first')
-  requireIdle(visit.held, 'follow.held')
-  requireIdle(visit.resumed !== false, 'reconnect.stream')
-}
-
 function checkSnapshot(request: Wire) {
   requireIdle(request.status === 200, 'get.status')
   requireIdle(request.worker === false, 'get.source')
@@ -371,7 +363,7 @@ function reportTerminal(wire: Array<Wire>, receipt: Receipt, changed: boolean, r
   if (line.length <= 768) {writeSync(2, line)}
 }
 
-export function checkSequence(wire: Array<Wire>, resumed: boolean) {
+function checkSequence(wire: Array<Wire>, resumed: boolean) {
   const count = resumed ? 4 : 2
   requireIdle(wire.length === count, resumed ? 'reconnect.count' : 'visit.count')
   for (const [index, request] of wire.entries()) {
@@ -382,7 +374,7 @@ export function checkSequence(wire: Array<Wire>, resumed: boolean) {
   }
 }
 
-export function checkRead(receipt: Receipt, wire: Array<Wire>, id: string, base: CurrentAnswer, changed?: boolean) {
+function checkRead(receipt: Receipt, wire: Array<Wire>, id: string, base: CurrentAnswer, changed?: boolean) {
   const n = changed === undefined ? 1 : 2
   requireIdle(receipt.reload === true, 'visit.reload')
   for (const get of receipt.gets) {requireIdle(get.state !== 'rejected', 'read.rejected')}
@@ -414,26 +406,13 @@ export function checkRead(receipt: Receipt, wire: Array<Wire>, id: string, base:
   }
 }
 
-export function checkFields(values: Array<string>, expected: string) {
-  requireIdle(values.length === 3, 'base.controls')
-  requireIdle(values[0] === expected, 'base.time')
-  requireIdle(values[1] === '吃面' && values[2] === '游湖', 'base.remaining')
-}
-
-export function checkPreview(lines: Array<string>, removable: boolean, expected?: string) {
-  requireIdle(lines.length === (expected ? 1 : 0) && removable === !!expected, 'stage.visible')
-  if (expected) {requireIdle(lines[0] === `上午出发：${expected}`, 'stage.preview')}
-}
-
-type Post = { allowed: boolean; target: boolean; method: string; body: string | null }
-
-export function checkPost(posts: Array<Post>, base: CurrentAnswer, changed: boolean) {
+function checkPost(posts: Array<{ request: NetworkRequest; allowed: boolean }>, endpoint: URL, base: CurrentAnswer, changed: boolean) {
   requireIdle(posts.length === 1, 'post.count')
-  const post = posts[0]
-  requireIdle(post.allowed, 'post.window')
-  requireIdle(post.target, 'post.target')
-  requireIdle(post.method === 'POST', 'post.method')
-  const body: unknown = JSON.parse(post.body ?? 'null')
+  const { request, allowed } = posts[0]
+  requireIdle(allowed, 'post.window')
+  requireIdle(request.url() === `${endpoint.href}/prompt`, 'post.target')
+  requireIdle(request.method() === 'POST', 'post.method')
+  const body: unknown = JSON.parse(request.postData() ?? 'null')
   requireIdle(!!body && typeof body === 'object' && 'behavior' in body && body.behavior === 'answerEdit' &&
     'text' in body && body.text === '' && 'requestId' in body && typeof body.requestId === 'string' && !!body.requestId && 'answerEdit' in body, 'post.body')
   const edit = body.answerEdit
@@ -448,8 +427,11 @@ export async function preview(page: Page, time?: string, editing = false) {
   const status = composer.getByRole('status')
   const lines = await status.allTextContents()
   const remove = composer.getByRole('button', { name: '移除修改', exact: true })
-  checkPreview(lines, await remove.isVisible(), time)
-  if (time) {requireIdle(await status.isVisible() && await remove.isEnabled(), 'stage.visible')}
+  requireIdle(lines.length === (time ? 1 : 0) && await remove.isVisible() === !!time, 'stage.visible')
+  if (time) {
+    requireIdle(lines[0] === `上午出发：${time}`, 'stage.preview')
+    requireIdle(await status.isVisible() && await remove.isEnabled(), 'stage.visible')
+  }
   const add = page.getByRole('button', { name: '将修改带入消息' })
   requireIdle(await add.isEnabled() === editing, editing ? 'stage.enabled' : 'stage.duplicate')
 }
@@ -458,14 +440,12 @@ export async function fields(page: Page, time = '09:00') {
   const form = page.getByTestId('openui').filter({ visible: true })
   if (time === '09:00') {await form.first().waitFor({ state: 'attached' })}
   requireIdle(await form.count() === 1, 'base.unique')
-  const values = []
-  for (const label of ['上午出发', '午餐', '下午']) {
+  for (const [label, expected] of [['上午出发', time], ['午餐', '吃面'], ['下午', '游湖']]) {
     const input = form.getByLabel(label)
     requireIdle(await input.count() === 1, 'base.unique')
     requireIdle(await input.isVisible() && await input.isEditable(), 'base.editable')
-    values.push(await input.inputValue())
+    requireIdle(await input.inputValue() === expected, label === '上午出发' ? 'base.time' : 'base.remaining')
   }
-  checkFields(values, time)
   await preview(page, undefined, time !== '09:00')
 }
 
@@ -494,7 +474,7 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
   const endpoint = new URL(`/api/sessions/${id}`, page.url())
   const target = `${endpoint.origin}/s/${id}`
   const requests = new Map<NetworkRequest, Transfer>()
-  const posts: Array<Post & { request: NetworkRequest }> = []
+  const posts: Array<{ request: NetworkRequest; allowed: boolean }> = []
   const observed = Promise.withResolvers<void>()
   const accepted = Promise.withResolvers<boolean>()
   let sending: Page | undefined
@@ -502,10 +482,7 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
   page.context().on('request', request => {
     const url = new URL(request.url())
     if (url.pathname.endsWith('/prompt')) {
-      posts.push({
-        allowed: request.frame() === sending?.mainFrame(), target: request.url() === `${endpoint.href}/prompt`,
-        request, method: request.method(), body: request.postData(),
-      })
+      posts.push({ request, allowed: request.frame() === sending?.mainFrame() })
       observed.resolve()
     }
     if (changed && url.pathname.startsWith('/api/') && /11(:|%3A)00/i.test(`${url.pathname}${url.search} ${request.postData() ?? ''}`)) {leaked = true}
@@ -594,11 +571,11 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
       async verify(navigation: NetworkRequest | undefined, first: NetworkRequest, resumed?: NetworkRequest) {
         const receipt = await page.evaluate(() => window.idleReceipt())
         await documents.active()
-        checkVisit({
-          navigation: navigations.length === 1 && navigations[0] === navigation && navigation?.url() === target, committed,
-          first: requests.get(first)?.kind === 'stream', held: held.length === 1 && held[0] === first,
-          resumed: !resumed || (resumed !== first && requests.get(resumed)?.kind === 'stream'),
-        })
+        requireIdle(navigations.length === 1 && navigations[0] === navigation && navigation?.url() === target, 'visit.navigation')
+        requireIdle(committed, 'visit.commit')
+        requireIdle(requests.get(first)?.kind === 'stream', 'follow.first')
+        requireIdle(held.length === 1 && held[0] === first, 'follow.held')
+        if (resumed) {requireIdle(resumed !== first && requests.get(resumed)?.kind === 'stream', 'reconnect.stream')}
         checkedWire(!!resumed, receipt)
         requireIdle(requests.get(first)?.cursor === receipt.reads[0].cursor, 'follow.wireCursor')
         if (resumed) {requireIdle(requests.get(resumed)?.cursor === receipt.reads[1].cursor, 'follow.wireCursor')}
@@ -632,7 +609,7 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
             })
           }
           remaining()
-          checkPost(posts, base, changed)
+          checkPost(posts, endpoint, base, changed)
           const ok = await accepted.promise
           remaining()
           requireIdle(ok, 'post.status')
@@ -648,7 +625,7 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
         await documents.active()
         // Sending in this window can replace the resumed stream with a fresh snapshot.
         if (changed) {checkedWire(true)} else {observedWire()}
-        checkPost(posts, base, changed)
+        checkPost(posts, endpoint, base, changed)
         requireIdle(!leaked, 'post.local')
         requireIdle(page.url() === target && navigations.length === 1, 'visit.count')
       },

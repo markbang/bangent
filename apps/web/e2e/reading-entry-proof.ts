@@ -98,7 +98,7 @@ export function reloadEvidence(log: EntryLog, loss: Loss, checkpoint: 'load' | '
   const reloads = starts.filter(event => event.target === 'session')
   const [reload] = reloads
   requireEvidence(reloads.length === 1 && ordered(call, reload, commits[0]) && reload.navigationType === 'reload'
-    && reload.candidate === 'unknown' && starts.every(event => validId(event.loader) && event.loader !== owner.loader)
+    && starts.every(event => event.fresh === true && validId(event.loader) && event.loader !== owner.loader)
     && new Set(starts.map(event => event.loader)).size === starts.length, 'missing or ambiguous browser reload')
 
   const contexts = all('context')
@@ -163,13 +163,16 @@ export function reloadEvidence(log: EntryLog, loss: Loss, checkpoint: 'load' | '
   if (home) {sources.push(login)}
   requireEvidence((!overlap || loss === 'clear') && [replaces, intents, scripts].every(group => group.length === sources.length),
     'ambiguous script navigation count')
+  // Match each trusted replacement to a single browser start in its live document.
+  // Only the owner's competing reload may interleave with these script navigations.
   for (const [index, start] of scripts.entries()) {
     const replace = replaces[index], intent = intents[index], from = sources[index]
     const target = from === login ? 'home' : 'login'
     requireEvidence(ordered(clear, replace, intent, start, ends[contexts.indexOf(from)])
       && belongs(replace, from) && replace.kind === `replace-${target}` && intent.loader === from.loader
       && intent.target === target && intent.reason === 'scriptInitiated' && intent.currentTab === true
-      && start.target === target && start.navigationType === 'differentDocument' && start.candidate === from.doc
+      && start.target === target && start.navigationType === 'differentDocument'
+      && !all('pagehide').some(event => belongs(event, from) && event.seq < start.seq)
       && (overlap && index === 0 ? start.loader !== login.loader : start.loader === (target === 'home' ? contexts[count] : login).loader),
     'ambiguous script navigation')
   }

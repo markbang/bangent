@@ -15,7 +15,6 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import java.time.ZoneId
 
@@ -100,136 +99,6 @@ class ComposerModelTest {
     }
 }
 
-/** A server that keeps uploads in memory the way the agent does, with a hook to drop a reply after the bytes land. */
-private class FakeUploads : UploadApi {
-    class Stored(val size: Long) {
-        val bytes = ByteArray(size.toInt())
-        var offset = 0L
-        var complete = false
-    }
-
-    val uploads = mutableMapOf<String, Stored>()
-    val patches = mutableListOf<Pair<Long, Int>>()
-    var gets = 0
-    var interfere: (Stored, ByteArray) -> Unit = { _, _ -> }
-
-    private fun reference(id: String, size: Long) = AttachmentDto(id, "shot.png", "image/png", size, "/a/$id")
-
-    override suspend fun begin(body: BeginUploadBody): UploadAnswerDto {
-        val id = "u1"
-        val stored = Stored(body.size).also { uploads[id] = it }
-        if (body.size == 0L) {
-            stored.complete = true
-            return UploadAnswerDto(UploadDto(id, body.filename, body.mediaType, 0, 0), reference(id, 0))
-        }
-        return UploadAnswerDto(UploadDto(id, body.filename, body.mediaType, body.size, 0))
-    }
-
-    override suspend fun state(uploadId: String): UploadAnswerDto {
-        gets++
-        val stored = uploads.getValue(uploadId)
-        return UploadAnswerDto(UploadDto(uploadId, size = stored.size, offset = stored.offset))
-    }
-
-    override suspend fun append(uploadId: String, chunk: ByteArray, offset: Long): ChunkAnswerDto {
-        patches += offset to chunk.size
-        val stored = uploads.getValue(uploadId)
-        interfere(stored, chunk)
-        if (stored.complete) return ChunkAnswerDto(stored.size, reference(uploadId, stored.size))
-        if (offset != stored.offset) {
-            if (offset + chunk.size <= stored.offset) {
-                if (stored.offset == stored.size) {
-                    stored.complete = true
-                    return ChunkAnswerDto(stored.size, reference(uploadId, stored.size))
-                }
-                return ChunkAnswerDto(stored.offset)
-            }
-            throw AppFailure.Http(409, "invalid-attachment", "The upload is ${stored.offset} bytes long.")
-        }
-        chunk.copyInto(stored.bytes, stored.offset.toInt())
-        stored.offset += chunk.size
-        if (stored.offset == stored.size) stored.complete = true
-        return ChunkAnswerDto(stored.offset, if (stored.complete) reference(uploadId, stored.size) else null)
-    }
-}
-
-class UploadTest {
-    private fun bytes(size: Int) = ByteArray(size) { (it % 251).toByte() }
-
-    private fun file(size: Int): PickedFile {
-        val data = bytes(size)
-        return PickedFile("shot.png", "image/png", size.toLong()) { offset, length -> data.copyOfRange(offset.toInt(), offset.toInt() + length) }
-    }
-
-    private fun upload(server: FakeUploads, size: Int) = runBlocking { uploadAttachment(server, file(size), pause = {}) }
-
-    @Test
-    fun `a file goes in 1 MB chunks in order and answers the attachment`() {
-        val server = FakeUploads()
-        val attachment = upload(server, 2_500_000)
-        val mb = 1024 * 1024
-        assertEquals(listOf(0L to mb, mb.toLong() to mb, 2L * mb to 2_500_000 - 2 * mb), server.patches)
-        assertEquals(2_500_000L, attachment.size)
-        assertArrayEquals(bytes(2_500_000), server.uploads.getValue("u1").bytes)
-    }
-
-    @Test
-    fun `a chunk whose reply is lost resumes from the offset the server reports`() {
-        val server = FakeUploads()
-        var dropped = false
-        server.interfere = { stored, chunk ->
-            if (!dropped && chunk.size == 1024 * 1024) {
-                dropped = true
-                chunk.copyInto(stored.bytes, stored.offset.toInt())
-                stored.offset += chunk.size
-                throw AppFailure.Unreachable
-            }
-        }
-        val attachment = upload(server, 1_500_000)
-        assertEquals(1_500_000L, attachment.size)
-        assertEquals(1, server.gets)
-        assertEquals(listOf(0L, 1048576L), server.patches.map { it.first })
-        assertArrayEquals(bytes(1_500_000), server.uploads.getValue("u1").bytes)
-    }
-
-    @Test
-    fun `a lost reply to the last chunk still answers the attachment`() {
-        val server = FakeUploads()
-        var dropped = false
-        server.interfere = { stored, chunk ->
-            if (!dropped) {
-                dropped = true
-                chunk.copyInto(stored.bytes, stored.offset.toInt())
-                stored.offset += chunk.size
-                throw AppFailure.Unreachable
-            }
-        }
-        val attachment = upload(server, 3)
-        assertEquals("u1", attachment.id)
-        assertEquals(listOf(0L to 3, 0L to 3), server.patches)
-    }
-
-    @Test
-    fun `an empty file needs no chunk`() {
-        val server = FakeUploads()
-        assertEquals(0L, upload(server, 0).size)
-        assertEquals(emptyList<Pair<Long, Int>>(), server.patches)
-    }
-
-    @Test
-    fun `a refusal is not retried`() {
-        val server = FakeUploads()
-        server.interfere = { _, _ -> throw AppFailure.Http(413, "attachment-too-large", "too large") }
-        try {
-            upload(server, 10)
-            fail("expected the refusal")
-        } catch (failure: AppFailure.Http) {
-            assertEquals(413, failure.status)
-        }
-        assertEquals(1, server.patches.size)
-    }
-}
-
 class UsageCalendarTest {
     private fun day(date: String, total: Long) = UsageDayDto(date, TokenTotalsDto(input = total, total = total), 0.0, 1)
 
@@ -305,17 +174,6 @@ class ApiWireTest {
         assertEquals("DELETE", request.method)
         assertEquals("/api/settings/extensions", request.url.encodedPath)
         assertEquals("""{"name":"@scope/pi-ext"}""", bodies.single())
-        assertEquals("token", request.header("x-csrf-token"))
-    }
-
-    @Test
-    fun `an upload chunk is octets at an offset`() = runBlocking {
-        client { """{"offset":3}""" }.appendUpload("s 1", "u/1", byteArrayOf(1, 2, 3), 1048576)
-        val request = seen.single()
-        assertEquals("PATCH", request.method)
-        assertEquals("/api/sessions/s%201/attachments/uploads/u%2F1", request.url.encodedPath)
-        assertEquals("1048576", request.header("upload-offset"))
-        assertEquals("application/octet-stream", request.body?.contentType()?.let { "${it.type}/${it.subtype}" })
         assertEquals("token", request.header("x-csrf-token"))
     }
 

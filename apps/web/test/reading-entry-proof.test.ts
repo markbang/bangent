@@ -40,7 +40,7 @@ function scenario(path: 'login-first' | 'session', loss: Loss = 'clear', signIn 
   emit(`${loss}-done`)
   emit('reload-call', { loader: owner.loader })
   emit('reload-ack')
-  const reload = () => emit('start', { loader: session.loader, target: 'session', navigationType: 'reload', candidate: 'unknown' })
+  const reload = () => emit('start', { loader: session.loader, target: 'session', navigationType: 'reload', fresh: true })
   const source = path === 'login-first' ? owner : session
   if (source === session) {
     reload()
@@ -67,7 +67,7 @@ function scenario(path: 'login-first' | 'session', loss: Loss = 'clear', signIn 
   emit('replace-login', source)
   emit('locked', source)
   emit('renderer-intent', { loader: source.loader, target: 'login', reason: 'scriptInitiated', currentTab: true })
-  emit('start', { loader: login.loader, target: 'login', navigationType: 'differentDocument', candidate: source.doc })
+  emit('start', { loader: login.loader, target: 'login', navigationType: 'differentDocument', fresh: true })
   navigate(source, login)
   emit('login-ready', login)
   if (signIn) {
@@ -79,7 +79,7 @@ function scenario(path: 'login-first' | 'session', loss: Loss = 'clear', signIn 
     emit('bangent:login-ended', login)
     emit('replace-home', login)
     emit('renderer-intent', { loader: login.loader, target: 'home', reason: 'scriptInitiated', currentTab: true })
-    emit('start', { loader: home.loader, target: 'home', navigationType: 'differentDocument', candidate: login.doc })
+    emit('start', { loader: home.loader, target: 'home', navigationType: 'differentDocument', fresh: true })
     navigate(login, home)
     emit('identity-request', { loader: home.loader, request: 34 })
     emit('identity', { loader: home.loader, request: 34, status: 200 })
@@ -171,7 +171,7 @@ for (const path of ['session', 'login-first'] as const) {
     const losing = path === 'session' ? [
       { kind: 'replace-login', seq: 0, ...owner },
       { kind: 'renderer-intent', seq: 0, loader: owner.loader, target: 'login', reason: 'scriptInitiated', currentTab: true },
-      { kind: 'start', seq: 0, loader: 6, target: 'login', navigationType: 'differentDocument', candidate: owner.doc },
+      { kind: 'start', seq: 0, loader: 6, target: 'login', navigationType: 'differentDocument', fresh: true },
       { kind: 'request', seq: 0, loader: 6, target: 'login', request: 18, initiator: 'script' },
       cancelled, reload,
     ] : [reload, { kind: 'request', seq: 0, loader: reload.loader, target: 'session', request: 18, initiator: 'other' }, cancelled]
@@ -243,7 +243,13 @@ for (const [path, loss] of [['login-first', 'clear'], ['session', 'clear'], ['se
       if (!['locked', 'unlocked'].includes(event.kind)) {reject(index, 1)}
       if ('loader' in event && event.kind !== 'start') {reject(index, 1, { ...event, loader: 101 })}
       if (event.kind === 'bangent:login-ended' || event.kind === 'replace-login') {reject(index, 1, { ...event, ...login })}
-      if (event.kind === 'renderer-intent') {reject(index, 1, { ...event, currentTab: false })}
+      if (event.kind === 'start') {reject(index, 1, { ...event, fresh: false })}
+      if (event.kind === 'renderer-intent') {
+        reject(index, 1, { ...event, currentTab: false })
+        reject(index, 1, { ...event, reason: 'anchorClick' })
+        reject(index, 0, event)
+        reject(index, 0, { kind: 'pagehide', seq: 0, ...(path === 'session' ? session : owner) })
+      }
     }
     const source = path === 'session' ? session : owner
     const lock = events.findIndex(event => event.kind === 'locked')

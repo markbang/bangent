@@ -165,6 +165,7 @@ for (const touch of [true, false]) {
     for (const scenario of scenarios) {
       const { name, first } = scenario
       test(`home targets stay put: ${name}`, async ({ page, baseURL, bookFair: { api, project } }) => {
+        test.slow(name === 'controls', 'Exercise every control before and after each response, checking hit targets throughout.')
         // Workspace work spans projects; recents belong only to the editor's (empty) default project.
         const blank = name === 'work-only' || name === 'work-only-refresh' ? await api.createProject({ name: exhibition }) : undefined
         const scope = blank ? undefined : project

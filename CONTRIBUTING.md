@@ -33,16 +33,14 @@ Two differences from Oxlint: Bun 1.5 rejects synchronous values in mixed promise
 
 ## Tests
 
-Test observable behavior, not implementation details. Pick the cheapest check that catches the regression.
+Start with the behavior that could break. If an existing check would catch it, run that check rather than adding another. A refactor that preserves behavior should leave the test intact.
 
-1. Unit: the session reducer over captured Pi runs, transcript blocks, SQL queries.
-2. Integration: call the Hono app directly with `app.fetch(new Request(...))`, with real Pi on the stub model and projects in a temporary directory.
-3. Structural: lint and import guards, such as client code not importing server-only modules (`bun scripts/check-server-boundary.ts`, included in `bun run test`).
-4. End-to-end: Playwright runs with a stub model in a temporary project directory on every pull request and push to `main`.
+- **Integration (default):** exercise the public API with real components. [`boot()`](packages/server/test/helpers.ts) provides a signed-in app, real storage and Pi on a stub model in a temporary directory. For client/server flows, route the real client to `app.fetch(new Request(...))`. To test recovery, drop a response after the server accepts the request instead of reimplementing the server in a mock.
+- **Unit:** isolate rules with many meaningful inputs, such as replaying session events or scheduling across daylight saving changes. Use small, known input/output examples. If the test needs a replica of another module, integrate that module instead.
+- **Browser:** use Playwright for risks that need a browser, such as focus, scrolling or retrying an upload from the composer. Keep helpers simple and assert what the user can observe. Avoid repeating the entire API test matrix.
+- **Structural:** use types, lint or an import guard for architecture rules. `bun scripts/check-server-boundary.ts` checks that client code does not import server-only modules and runs as part of `bun run test`.
 
-Do not write CSS snapshots or UI snapshot tests.
-
-CI runs lint, typecheck, build, tests and Playwright E2E in parallel, and splits the unit/integration tests into three shards balanced by the previous run's recorded file times. `bun test --shard=1/3` runs one shard locally.
+Playwright runs with a stub model in a temporary project directory on every pull request and push to `main`. CI runs lint, typecheck, build, tests and Playwright E2E in parallel, and splits the unit/integration tests into three shards balanced by the previous run's recorded file times. `bun test --shard=1/3` runs one shard locally.
 
 ## Commits and pull requests
 
