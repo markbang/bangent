@@ -1,10 +1,10 @@
 import type { Client } from '@bangent/sdk'
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
 import { capture, expectPresented } from './capture'
 import { afterDismiss, aimAtEditor, expectStableEntry, frames, hold, observeHome, pressAt, pressOriginal, stage, witnessLayer } from './home-entry'
-import { ownerClient } from './owner-client'
+import { exhibition, test } from './home-project'
 
 const draft = '核对周六上午的排班'
 const title = '开馆前的集合安排'
@@ -146,6 +146,7 @@ const scenarios = [
   { name: 'recent-first', seed: 'full', first: 'sessions' },
   { name: 'recent-only', seed: 'recent', first: 'workbench' },
   { name: 'work-only', seed: 'question', first: 'sessions' },
+  { name: 'work-only-refresh', seed: 'question', first: 'sessions' },
   { name: 'empty', seed: 'empty', first: 'sessions' },
   { name: 'work-failed', seed: 'question', first: 'sessions' },
   { name: 'recent-failed', seed: 'question', first: 'workbench' },
@@ -160,12 +161,9 @@ for (const touch of [true, false]) {
 
     for (const scenario of scenarios) {
       const { name, first } = scenario
-      test(`home targets stay put: ${name}`, async ({ page, baseURL }) => {
-        const api = await ownerClient(page.context(), baseURL!)
-        await expect.poll(async () => (await api.settings.diagnostics()).model.provider).toBe('fake')
-        const { id: project } = await api.createProject({ name: '周末书展' })
+      test(`home targets stay put: ${name}`, async ({ page, baseURL, bookFair: { api, project } }) => {
         // Workspace work spans projects; recents belong only to the editor's (empty) default project.
-        const blank = name === 'work-only' ? await api.createProject({ name: '000 展览' }) : undefined
+        const blank = name === 'work-only' || name === 'work-only-refresh' ? await api.createProject({ name: exhibition }) : undefined
         const scope = blank ? undefined : project
         const home = new URL(scope ? `/?project=${encodeURIComponent(scope)}` : '/', baseURL).href
         const reads = { workbench: await hold(page, 'workbench', scope), sessions: await hold(page, 'sessions', scope) }
@@ -173,11 +171,10 @@ for (const touch of [true, false]) {
         const input = page.getByTestId('composer-input')
         const writing = name === 'draft' || name === 'controls'
         const sends = watchSends(page)
-        let question: string | undefined
         try {
-          question = await seed(api, project, scenario.seed)
+          const question = await seed(api, project, scenario.seed)
           await page.goto(home)
-          await Promise.all([reads.workbench.ready, reads.sessions.ready])
+          const [initialWork] = await Promise.all([reads.workbench.ready, reads.sessions.ready])
           await expect(page.getByTestId('project-picker')).toContainText(blank?.name ?? project)
           expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(touch)
           await stage(page, 'both held')
@@ -204,6 +201,11 @@ for (const touch of [true, false]) {
             await settings.release()
             await expect(page.getByTestId('model-button')).toContainText('Fake 1')
             await aimAtEditor(page)
+          }
+          if (name === 'work-only-refresh') {
+            // Re-saving the same title refreshes work via the real list stream without changing the expected UI.
+            await api.sessions.rename(question!, title)
+            await expect.poll(() => initialWork.failure()).toMatchObject({ errorText: 'net::ERR_ABORTED' })
           }
           await reads[first].release()
           await aimAtEditor(page)
@@ -263,14 +265,6 @@ for (const touch of [true, false]) {
           settings?.cancel()
           await save(page, `home-entry-${page.viewportSize()!.width}-${name}`)
           await page.close()
-          if (question) {
-            const id = question
-            const [pending] = (await api.sessions.get(id)).view.dialogs
-            if (pending) {await api.sessions.answer(id, pending.id, { confirmed: false })}
-            await expect.poll(async () => (await api.sessions.get(id)).view.running).toBe(false)
-          }
-          await api.deleteProject(project)
-          if (blank) {await api.deleteProject(blank.id)}
         }
       })
     }

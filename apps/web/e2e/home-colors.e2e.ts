@@ -1,10 +1,10 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
 import tokens from '../../../docs/design/tokens.json' with { type: 'json' }
 import { capture, expectPresented, rgb } from './capture'
 import { expectUpperEditor, hold } from './home-entry'
-import { ownerClient } from './owner-client'
+import { test } from './home-project'
 
 type Theme = 'light' | 'dark'
 const dir = process.env.CHAT_UI_SCREENSHOT_DIR
@@ -54,10 +54,7 @@ declare global {
   interface Window { homeColors: ReturnType<typeof observeColors> }
 }
 
-async function pendingHome(page: Page, baseURL: string, check: (held: () => Array<string>) => Promise<void>) {
-  const api = await ownerClient(page.context(), baseURL)
-  await expect.poll(async () => (await api.settings.diagnostics()).model.provider).toBe('fake')
-  const { id } = await api.createProject({ name: '周末书展' })
+async function pendingHome(page: Page, id: string, check: (held: () => Array<string>) => Promise<void>) {
   const work = await hold(page, 'workbench', id)
   const recent = await hold(page, 'sessions', id)
   try {
@@ -79,7 +76,6 @@ async function pendingHome(page: Page, baseURL: string, check: (held: () => Arra
     recent.cancel()
     work.cancel()
     await page.close()
-    await api.deleteProject(id)
   }
 }
 
@@ -196,8 +192,8 @@ for (const touch of [false, true]) {
     for (const colorScheme of ['light', 'dark'] as const) {
       test.describe(`cold ${colorScheme}`, () => {
         test.use({ colorScheme })
-        test('both reads pending from the first editor frame', async ({ page, baseURL }) => {
-          await pendingHome(page, baseURL!, async held => {
+        test('both reads pending from the first editor frame', async ({ page, bookFair }) => {
+          await pendingHome(page, bookFair.project, async held => {
             const name = `unresolved-${viewport.width}-${colorScheme}`
             const input = page.getByTestId('composer-input')
             await expect(input).toBeEditable()
@@ -234,8 +230,8 @@ for (const touch of [false, true]) {
         })
       })
     }
-    test('search stays readable through both system theme changes', async ({ page, baseURL }) => {
-      await pendingHome(page, baseURL!, async held => {
+    test('search stays readable through both system theme changes', async ({ page, bookFair }) => {
+      await pendingHome(page, bookFair.project, async held => {
         const field = await sidebar(page, touch, 'light')
         await switchTheme(page, 'light', 'dark', held)
         await switchTheme(page, 'dark', 'light', held)

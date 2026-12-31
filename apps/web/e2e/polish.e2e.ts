@@ -132,7 +132,8 @@ test.describe('touch targets, deduplication, and narrow-screen layout', () => {
     try {
       const page = await deskContext.newPage()
       const errors = trackErrors(page)
-      await page.goto('/', { waitUntil: 'load' })
+      await page.goto('/?project=app', { waitUntil: 'load' })
+      await expect(page.getByTestId('project-picker')).toHaveText('app')
       await sendPrompt(page, `[[echo]] 这里是一段中英文混排的回复，引用长路径 \`${longPath}\`。`)
       await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/)
       await expect(page.getByTestId('assistant-message')).toHaveCount(1)
