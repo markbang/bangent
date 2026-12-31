@@ -19,7 +19,7 @@ export type SessionContext = {
 export type Computer = {
   changeDefault(id: string, change: ChangeProjectDefault): Promise<void>
   saveBrief(id: string, previous: string, body: string): Promise<void>
-  context(id: string): Promise<SessionContext>
+  context(id: string, question?: string): Promise<SessionContext>
   updateSession(id: string, patch: {
     running?: boolean; hasMessages?: boolean; title?: string; result?: SessionResult; excerpt?: string; waiting?: boolean; scheduled?: boolean
   }): Promise<void>
@@ -53,6 +53,6 @@ export class ClientError extends Error {
 }
 
 export async function sha256(data: string | Uint8Array) {
-  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data.slice()
   return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex()
 }

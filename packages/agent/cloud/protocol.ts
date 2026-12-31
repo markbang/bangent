@@ -88,7 +88,7 @@ export class Events {
           for (const entry of this.records) {if (entry.seq > cursor.seq) {send(entry.record, entry.seq)}}
         }
       }, cancel: () => close(),
-    }, { highWaterMark: 1024 * 1024, size: item => item.byteLength })
+    }, { highWaterMark: 1024 * 1024, size: item => item?.byteLength ?? 0 })
     return new Response(body, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'private, no-store' } })
   }
 }

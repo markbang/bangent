@@ -6,7 +6,7 @@ const bundle = await build({
   external: ['node:*', 'cloudflare:*'], format: 'esm', write: false, target: 'es2024',
 })
 const options = {
-  modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-12-01', compatibilityFlags: ['nodejs_compat'],
+  modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-12-01', compatibilityFlags: ['nodejs_compat', 'fetch_redirect_error'],
   bindings: { BANGENT_PROVIDER: 'fake' }, durableObjects: {
     RUNTIMES: { className: 'RuntimeDO', useSQLite: true }, COMPUTER: { className: 'ComputerDO', useSQLite: true },
     WORKSPACES: { className: 'ComputerDO', useSQLite: true }, RELAY: { className: 'ComputerDO', useSQLite: true },
