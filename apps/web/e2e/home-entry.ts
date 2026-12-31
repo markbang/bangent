@@ -6,23 +6,31 @@ type Read = 'workbench' | 'sessions' | 'projects' | 'settings'
 // Hold real responses, not the list stream. An initial unscoped read can be superseded by the requested project.
 export async function hold(page: Page, read: Read, project?: string) {
   const ready = Promise.withResolvers<Request>()
+  const held = new Set<Request>()
   const gate = Promise.withResolvers<boolean>()
   await page.route(url => url.pathname === `/api/${read}` && (read !== 'sessions' || url.searchParams.has('limit')), async route => {
     const request = route.request()
-    const scope = new URL(request.url()).searchParams.get(read === 'workbench' ? 'project' : 'scope')
+    const url = new URL(request.url())
+    const scope = url.searchParams.get(read === 'workbench' ? 'project' : 'scope')
     if (scope !== (project ?? null)) {await gate.promise; return route.continue()}
     const response = await route.fetch()
     expect(response.ok()).toBe(true)
-    ready.resolve(request)
+    // A one-row counts refresh is not the rail page, even on an unscoped home.
+    if (read !== 'sessions' || url.searchParams.get('limit') !== '1') {
+      held.add(request)
+      ready.resolve(request)
+    }
     if (await gate.promise) {await route.abort('failed')}
     else {await route.fulfill({ response })}
   })
   return {
     ready: ready.promise,
     async release(fail = false) {
-      const request = await ready.promise
-      const matched = (req: Request) => req === request
-      const done = fail ? page.waitForEvent('requestfailed', matched) : page.waitForEvent('requestfinished', matched)
+      await ready.promise
+      // A list event can cancel a held workbench and start a replacement on either side of release.
+      const done = fail
+        ? page.waitForEvent('requestfailed', req => held.has(req) && req.failure()?.errorText === 'net::ERR_FAILED')
+        : page.waitForEvent('requestfinished', req => held.has(req))
       gate.resolve(fail)
       await done
       await stage(page, `${read} ${fail ? 'failed' : 'delivered'}`)

@@ -1,9 +1,10 @@
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
 import type { FollowUpAction } from '@bangent/sdk'
 import { writeFile } from 'node:fs/promises'
 import { capture, expectChatSurface, expectPresented } from './capture'
 import { expectUpperEditor, pressAt } from './home-entry'
+import { test } from './home-project'
 import { ownerState } from './owner'
 import { ownerClient } from './owner-client'
 
@@ -138,10 +139,7 @@ async function homeShots(page: Page, stage: 'home-empty' | 'home' | 'home-pendin
   }
 }
 
-test('a question answered by touch closes on desktop without losing the draft or stopping the digest', async ({ browser, context, baseURL }) => {
-  const api = await ownerClient(context, baseURL!)
-  await expect.poll(async () => (await api.settings.diagnostics()).model.provider).toBe('fake')
-  const { id: project } = await api.createProject({ name: '周末书展' })
+test('a question answered by touch closes on desktop without losing the draft or stopping the digest', async ({ browser, bookFair: { api, project }, baseURL }) => {
   const home = `/?project=${encodeURIComponent(project)}`
   const pageFor = (touch: boolean) => browser.newPage({ baseURL, storageState: ownerState, locale: 'zh-CN',
     viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: touch, isMobile: touch })
@@ -230,7 +228,6 @@ test('a question answered by touch closes on desktop without losing the draft or
     await desk.close()
     await phone.close()
   }
-  await api.deleteProject(project)
 })
 
 test('each visible work section and the last removal leave the editor at the same upper anchor', async ({ page, baseURL }) => {
