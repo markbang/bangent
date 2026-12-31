@@ -1,0 +1,94 @@
+# Deploy Bangent in your Cloudflare account
+
+[简体中文](cloudflare.zh-CN.md) · [Architecture](architecture.md) · [Pi runtime](runtime.md) · [Node installation](node.md)
+
+One owner per deployment. Cloudflare stores your chats and projects and connects your devices. No Bangent account, public relay, always-on host or inbound device port. Chat, search and edit cloud files without a node. **Commands** require an available Docker node. Your existing Compose instance stays separate.
+
+## First deployment
+
+1. Enable Workers Paid, R2 and a workers.dev subdomain in your own Cloudflare account. Have a model provider key ready. Use Git, Bun 1.5.0+ and Node.js 24.22.3 (minimum 22.19). You do not need Docker to deploy the Worker.
+2. Run these commands at the repository root. Check the Worker name `bangent` and private bucket name `bangent-files` in [wrangler.jsonc](../wrangler.jsonc) first. If either belongs to another app, choose distinct names and adjust the bucket command. Do not overwrite an existing app or enable public bucket access.
+
+```sh
+bun install --frozen-lockfile
+bun run cloud:test
+bun x --no-install wrangler login
+bun x --no-install wrangler whoami
+bun x --no-install wrangler r2 bucket create bangent-files
+bun run cloud:deploy
+```
+
+3. Confirm Wrangler is using the intended account. The first deployment registers four SQLite Durable Object classes and uploads Web assets. The login gate returns 503 until provisioned; there is no public signup. Enter your email, a random password from a password manager (at least 16 characters) and a provider key at these prompts. Substitute `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` in the last line if appropriate. Never put values in command arguments, the workspace or a model prompt.
+
+```sh
+bun x --no-install wrangler secret put BANGENT_OWNER_EMAIL
+bun x --no-install wrangler secret put BANGENT_OWNER_PASSWORD
+bun x --no-install wrangler secret put OPENAI_API_KEY
+```
+
+4. Open the HTTPS URL from the deployment. `{"ok":true}` at `/api/health` indicates the owner is configured, **not** that a model or node is ready. Sign in, select a model in Settings and send a message. Use the same HTTPS origin and credentials on Android. Manage devices and storage in Web, including mobile browsers. Changing the owner email or password invalidates existing logins; revoke devices separately.
+
+With multiple accounts, set the same `CLOUDFLARE_ACCOUNT_ID` before creating the bucket, deploying or changing secrets. For local work only, put test credentials and `BANGENT_PROVIDER=fake` in an ignored `.dev.vars` and run `bun run cloud:dev`. The fake model can invoke real tools. Never enable it on a public deployment or pair production nodes to a test instance.
+
+## Two-device acceptance test
+
+1. Leave all nodes off. Ask Pi to create `notes/hello.md`, edit a line and preview it on your phone. Read it from a new private chat in the same project.
+2. In **Settings → Devices and storage**, generate a one-use code (10 minutes). [Install and start a node](node.md) on the first machine. Select it in the project and save. Ask Pi to run `cat notes/hello.md > result.txt; sleep 5; echo done` in the terminal. Close and reopen the page. Check the output and the committed `result.txt`.
+3. Turn off the first device. Cloud files should still preview. Pair a second device, select it for the project and run `cat result.txt`. Test Stop with `sleep 90`. Changing devices affects new jobs, not live processes. If status is uncertain, inspect the original container and external effects before retrying.
+4. In two private chats, try project defaults, the brief, inspecting and forgetting a memory source, attachments and reminders. Shared links expose only permitted text. Host `.pi` configuration, CLI plugins and the persistent root sandbox do not run on Workers. See [runtime behavior](runtime.md) for tools, schedules and recovery.
+
+## Storage and capacity
+
+- Pi and clients read the same committed manifest by project ID. A single renewable write lease fences each project. Nodes publish incremental file changes, deletions and executable flags at command completion, including nonzero exits. Mounts and volumes are not part of that commit. The last 20 revision summaries are not snapshots; use backups to recover content.
+- Computer FS holds content up to 256 KiB by default. R2 holds larger files and attachments. Limit: 16 MiB per workspace file or archived chat record; 10 MiB per attachment upload. Model input accepts up to 20 attachments totaling 8,000,000 bytes. Cloud grep matches literal text in files up to 256 KiB with at most 100 hits. Use a node for larger searches. See [node limits](node.md) for caches, `.git`, links and paths.
+- In project settings, move a file to an online contributed volume, to S3 or back to cloud storage. The destination is read back and verified by SHA-256 before switching. Identical content in the project shares a location; changed content defaults to cloud. A move is not a backup. Data stored only on an offline volume cannot be fetched from the cloud and may block checkout elsewhere. **Recall and back up files before revoking a device, renaming a volume or changing S3.** Devices contribute explicit quotas, not automatic access to other projects. Online and total quotas are not physical free space.
+- Existing directories are mounted read-only. Private volumes are isolated per project and can live on a NAS mounted on the host. Back up `/mnt` data, directories and node state independently; they and Docker caches are not in a project archive. GPU, networking and directory access are off by default.
+
+## Optional connections and costs
+
+Add settings with `bun x --no-install wrangler secret put NAME`. Keep provider keys, tokens and storage credentials off nodes.
+
+| Name | Purpose |
+| --- | --- |
+| `GITHUB_TOKEN` | Read-only access to selected repositories for PRs, checks, commit status and branch rules. A watch stops if it cannot verify required checks. |
+| `BANGENT_NTFY_URL`, optional `BANGENT_NTFY_TOKEN` | Private `https://host/topic`. Generic notice after about 15 seconds for an unread result, without chat text. |
+| `BANGENT_NOTIFY_URL` | Best-effort HTTPS webhook with chat ID, event and deduplication ID. |
+| `BANGENT_S3_URL`, `BANGENT_S3_REGION`, `BANGENT_S3_KEY`, `BANGENT_S3_SECRET` | HTTPS bucket root (no credentials in URL, query or redirects) and SigV4 credentials. Scope read, write and delete to `bangent/` in this bucket. |
+| `BANGENT_MEMORY_SUMMARIES` | `off` disables new model-generated notes, not existing memory or recent excerpts. Default: after about 90 seconds idle, at most 12 attempts per project per UTC day. |
+
+The Workers Paid minimum is not a spending cap. Check estimated model use in Usage, project and attachment bytes in Devices and storage, and Worker CPU, Durable Objects requests/duration/SQLite operations and R2 storage/operations in Cloudflare. Set billing alerts. Model providers, external S3 and devices are separate. Idle nodes use WebSocket hibernation; open SSE streams, active jobs, polling and large syncs can incur charges. Measure with a small project first. [Workers](https://developers.cloudflare.com/workers/platform/pricing/) · [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) · [R2](https://developers.cloudflare.com/r2/pricing/)
+
+## Backup and restore
+
+Only restore trusted archives you created. Keep them in private local storage outside repositories, projects and sync folders; they contain plaintext. Wait for an idle project, resolve open dialogs, bring cold storage online and pause schedules that might change it. Inject `BANGENT_URL` (HTTPS origin), `BANGENT_OWNER_EMAIL` and `BANGENT_OWNER_PASSWORD` into the process environment using a password manager. Use a new directory for each export.
+
+```sh
+bun run cloud:archive list
+bun run cloud:archive backup ~/project-backup PROJECT_ID
+bun run cloud:archive verify ~/project-backup
+```
+
+Provision a separate empty instance and model access, switch those environment variables to the destination and run:
+
+```sh
+bun run cloud:archive restore ~/project-backup Restored
+```
+
+Each export contains current files, chats, drafts, receipts, attachments, usage, brief, defaults, memory and runtime schedules. Restore keeps chat IDs, creates a new project and uses cloud storage. It does not restore sharing, paired devices, credentials, original placements or old file versions. Existing names or IDs are not overwritten. Restore is not a cross-object transaction. If interrupted, inspect and remove **only the newly created partial project**, wait for cleanup and retry. Check files, attachments and schedules before resuming; avoid duplicate reminders on old and new instances.
+
+## Move from Compose
+
+Back up and pause the existing instance. Copy `/data` and `/workspace` at the same point in time, including SQLite, attachments and Pi session directories. Substitute local copy locations below. The final argument is always the original absolute project path in the database.
+
+```sh
+BANGENT_DATA=/backup/data BANGENT_WORKSPACE_ROOT=/backup/workspace BANGENT_OLD_ROOT=/workspace \
+  bun run cloud:archive legacy ~/legacy-project /workspace/my-project
+bun run cloud:archive verify ~/legacy-project
+bun run cloud:archive restore ~/legacy-project Migrated
+```
+
+This moves the active conversation branch, drafts, completed attachments, usage, project brief, defaults and ordinary files. No command replay, legacy schedules, plugins, logins or automatic memory. `.pi`, `.env*`, `.dev.vars*`, `.git`, links and common caches are excluded. Other files and chats may still contain secrets; inspect the source before exporting. Keep the original deployment if Pi files are outside the old root, the format is unsupported or records exceed limits. Do not delete old volumes before acceptance. To roll back, disable jobs on the new instance and restart the original Compose stack. The two do not sync.
+
+## Upgrade and troubleshooting
+
+Back up, pause jobs and keep the previous commit and Worker version. With the same account, names and bindings, rerun `bun install --frozen-lockfile`, `bun run cloud:test` and `bun run cloud:deploy`. Do not reset migration tags, recreate the bucket or rename DO classes. Reinstall matching node versions without removing their state directories. Worker rollback does not rewind data; restore an archive in a separate instance for incompatible data changes. For 503 check owner secrets; for login conflicts reload and sign in; for missing nodes check outbound WSS, Docker, mount selection and quota. Offline nodes do not prevent ordinary chat.

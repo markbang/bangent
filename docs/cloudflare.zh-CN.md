@@ -1,0 +1,94 @@
+# 在自己的 Cloudflare 账号部署 Bangent
+
+[English](cloudflare.md) · [架构](architecture.zh-CN.md) · [Pi 运行时](runtime.zh-CN.md) · [节点安装](node.zh-CN.md)
+
+每个实例只有一位使用者。Cloudflare 保存对话和项目，并接入你的设备。不需要官方账号、公共中继、常开主机或入站端口。没有在线设备也能聊天、搜索和编辑云端文件。**执行命令**需要至少一台可用的 Docker 节点。原有 Compose 可以独立保留，无需就地升级。
+
+## 首次部署
+
+1. 使用自己的 Cloudflare 账号，开通 Workers Paid、R2 和 workers.dev 子域名。准备一个模型服务的 API 密钥。机器上安装 Git、Bun 1.5.0+、Node.js 24.22.3（至少 22.19）。部署 Worker 不需要 Docker。
+2. 在仓库根目录运行以下命令。第一次部署前检查 [wrangler.jsonc](../wrangler.jsonc) 中的 Worker 名 `bangent` 和私有桶 `bangent-files`。如果名字已被其他应用使用，请改成独立名称，并同步修改建桶命令；不要覆盖旧应用，不要开启 R2 的公开访问。
+
+```sh
+bun install --frozen-lockfile
+bun run cloud:test
+bun x --no-install wrangler login
+bun x --no-install wrangler whoami
+bun x --no-install wrangler r2 bucket create bangent-files
+bun run cloud:deploy
+```
+
+3. 确认 Wrangler 显示的是自己的账号。首次发布会创建四个 SQLite Durable Object 类并上传 Web 静态资源。未配置使用者时登录入口返回 503，不能在网页上抢注。通过下列命令的交互提示分别输入邮箱、密码管理器生成的随机密码（至少 16 个字符）和密钥。第三行也可以改为 `ANTHROPIC_API_KEY` 或 `GEMINI_API_KEY`。不要将值作为命令参数、放进工作区或发给模型。
+
+```sh
+bun x --no-install wrangler secret put BANGENT_OWNER_EMAIL
+bun x --no-install wrangler secret put BANGENT_OWNER_PASSWORD
+bun x --no-install wrangler secret put OPENAI_API_KEY
+```
+
+4. 访问发布输出中的 HTTPS 站点。`/api/health` 返回 `{"ok":true}` 表示已配置使用者，**不代表模型或设备可用**。登录后在「设置」选模型并发一条测试消息。Android 使用同一个 HTTPS 根地址和账号。配对与存储管理使用网页版（支持手机浏览器）。轮换邮箱或密码会使原有登录失效；设备凭据须单独撤销。
+
+多账号时请在建桶、发布和设置密钥前设置同一个 `CLOUDFLARE_ACCOUNT_ID`。本地调试可在未跟踪的 `.dev.vars` 设置测试邮箱、随机密码和 `BANGENT_PROVIDER=fake` 后运行 `bun run cloud:dev`。模拟模型能调用真实工具，只能用于隔离测试，不能用于公网实例。不要把生产设备配对到测试实例。
+
+## 用两台设备验收
+
+1. 不启动节点。让 Pi 创建 `notes/hello.md`，改一行，在手机上预览。新开同项目私聊，再读这份文件。
+2. 在「设置 → 设备与存储」生成一次性配对码（10 分钟有效），按[安装指南](node.zh-CN.md)在第一台机器启动节点。选择项目和该节点，保存。让 Pi 在终端运行 `cat notes/hello.md > result.txt; sleep 5; echo done`，关闭页面再进入。检查输出和提交后的 `result.txt`。
+3. 关掉第一台设备，确认仍可预览云端文件。配对另一台设备、切换项目选择、运行 `cat result.txt`。再用 `sleep 90` 测试停止。切换只影响新任务，不能搬迁运行中的进程。状态不确定时先检查原容器和副作用，不要直接重试。
+4. 在两个私聊中测试项目偏好、简报、查看或忘记记忆来源、附件与提醒。分享链接仅展示允许公开的文本。旧版 CLI 插件、宿主机 `.pi` 配置、持久 root 沙箱不在 Worker 上执行；可用工具、定时任务和恢复规则见[运行时说明](runtime.zh-CN.md)。
+
+## 存储与容量
+
+- Pi 和客户端按相同项目 ID 读取已提交的文件清单。一个项目同时只有一个可续期写租约。命令结束后节点按差异提交内容、删除和可执行位；非零退出也可能产生文件。目录挂载和卷不属于同一提交。版本列表记录最近 20 次变更统计，不是历史内容快照；要恢复内容请使用备份。
+- 默认由 Computer FS 保存不超过 256 KiB 的内容，较大文件和附件存入 R2。工作区单文件及单条会话归档上限 16 MiB；附件上传上限 10 MiB，模型单次输入最多 20 个附件、合计 8,000,000 字节。云端 grep 只在不超过 256 KiB 的文本中做字面匹配，最多返回 100 条；大型检索请用节点。依赖缓存、`.git`、链接与路径规则见[节点指南](node.zh-CN.md)。
+- 在项目设置里移动文件到在线节点的贡献卷、S3 或迁回云端。先复制、读回并校验 SHA-256，再切换位置。同项目同内容的文件共享位置；修改后的新内容默认写回云端。移动不是复制备份。仅存于离线卷的内容不能从云端读取，也可能阻止另一台节点检出。**撤销设备、改卷名或更换 S3 前先迁回并备份。** 设备仅通过配额贡献容量，不会自动接管其他项目。页面分别显示在线和总配额，不代表物理剩余空间。
+- 挂载已有目录只读。私有卷按项目隔离，可放在宿主已挂载的 NAS 上。`/mnt` 下的数据、已有目录、Node 状态和 Docker 缓存不属于项目归档；在宿主上独立备份。GPU、网络和目录访问默认关闭。
+
+## 可选连接与成本
+
+通过 `bun x --no-install wrangler secret put 名称` 添加需要的配置；模型密钥、令牌和存储凭据不要传给节点。
+
+| 名称 | 用途 |
+| --- | --- |
+| `GITHUB_TOKEN` | 仅给目标仓库的只读访问，用于 PR、检查、状态及规则查询。无法验证必跑检查时停止，不会误报通过。 |
+| `BANGENT_NTFY_URL`、可选 `BANGENT_NTFY_TOKEN` | 私有 `https://host/topic`，未读结果约 15 秒后发送通用通知，不含对话正文。 |
+| `BANGENT_NOTIFY_URL` | HTTPS Webhook，发送会话 ID、事件和去重 ID，不保证送达。 |
+| `BANGENT_S3_URL`、`BANGENT_S3_REGION`、`BANGENT_S3_KEY`、`BANGENT_S3_SECRET` | HTTPS 桶根地址（不带凭据、查询或重定向）和 SigV4 凭据。只授予该桶 `bangent/` 前缀的读、写、删除权限。 |
+| `BANGENT_MEMORY_SUMMARIES` | 设置为 `off` 可关闭新的模型记忆摘要；不会清除已存记忆，也不关闭近期摘录。默认空闲约 90 秒后生成，每项目每天最多 12 次尝试（UTC）。 |
+
+Workers Paid 的月费不是费用上限。分别查看应用「用量」中的模型用量估算、「设备与存储」中的项目和附件字节数、Cloudflare 控制台中的 Worker CPU、Durable Objects 请求/时长/SQLite 读写及 R2 容量和操作。为账号设置预算提醒；模型服务、外部 S3 和自有设备另计。空闲节点使用 WebSocket 休眠，打开的 SSE、活跃任务、轮询和大规模同步仍可能计费。先用小项目实测。[Workers](https://developers.cloudflare.com/workers/platform/pricing/) · [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) · [R2](https://developers.cloudflare.com/r2/pricing/)
+
+## 备份与恢复
+
+仅恢复自己生成并妥善保管的可信归档。使用私密的本地目录，放在仓库、项目和同步盘之外。归档含原文，未加密。确保项目空闲、没有待答对话框、冷存储在线，暂停会产生写入的定时任务。通过密码管理器把 `BANGENT_URL`（HTTPS 根地址）、`BANGENT_OWNER_EMAIL` 和 `BANGENT_OWNER_PASSWORD` 注入当前进程环境。以下示例中的目录必须尚不存在。
+
+```sh
+bun run cloud:archive list
+bun run cloud:archive backup ~/project-backup PROJECT_ID
+bun run cloud:archive verify ~/project-backup
+```
+
+在另一套空实例上设置好模型并切换上述环境变量，执行：
+
+```sh
+bun run cloud:archive restore ~/project-backup Restored
+```
+
+逐项目导出当前文件、对话、草稿、回执、附件、用量、简报、偏好、记忆和运行时定时任务。恢复保留会话 ID，使用新项目和云端存储，不恢复分享权限、设备、密钥、原有存储位置及旧文件版本。重名和 ID 冲突会拒绝覆盖。恢复不是跨对象事务；中断后按提示检查并删除**新建的不完整项目**，等待清理完成再重试。核对文件、附件和任务，避免新旧实例同时发送提醒。
+
+## 从 Compose 迁移
+
+先完整备份并暂停原实例。取同一时点的 `/data` 和 `/workspace` 副本（含 SQLite、附件及 Pi 会话目录）。将以下示例路径换成副本的实际位置；最后一个参数始终是旧数据库中的绝对路径。
+
+```sh
+BANGENT_DATA=/backup/data BANGENT_WORKSPACE_ROOT=/backup/workspace BANGENT_OLD_ROOT=/workspace \
+  bun run cloud:archive legacy ~/legacy-project /workspace/my-project
+bun run cloud:archive verify ~/legacy-project
+bun run cloud:archive restore ~/legacy-project Migrated
+```
+
+只迁移活动会话分支、草稿、已完成附件、用量、项目简报、偏好与普通项目文件；不回放任务，不迁移旧定时任务、插件、登录和自动记忆。忽略 `.pi`、`.env*`、`.dev.vars*`、`.git`、链接和常见缓存。其他文件或对话仍可能含敏感数据，导出前自行检查。Pi 文件位于旧根目录之外、格式不支持、存在超限内容时请保留原部署。验收前不删除旧卷；回退时停用新实例的任务，重新启动原 Compose。两边不会自动同步。
+
+## 升级与故障排查
+
+备份、暂停任务、保留上一版本（提交号和 Worker 版本），在同一账号用原名称和绑定重新运行 `bun install --frozen-lockfile`、`bun run cloud:test`、`bun run cloud:deploy`。不要重置迁移标签、重建桶或重命名 DO 类。节点用匹配版本重装，保留状态目录。Worker 版本回滚不会回滚数据；不兼容的数据变更需在独立实例恢复归档。遇到 503 先检查使用者密钥；登录冲突请刷新登录；设备不可用请检查出站 WSS、Docker、挂载选择和配额。没有在线设备不影响普通聊天。
