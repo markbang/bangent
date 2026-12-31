@@ -6,7 +6,8 @@ import type { ChangeProjectDefault, CurrentAnswer, UiDialog } from '@bangent/pro
 import { replacement } from '../src/pi/current-answer'
 import { sha256 } from './contracts';
 import type { Env, Command, SessionContext, Relay } from './contracts';
-import { github, followUpTool } from './schedules';
+import { github } from './github'
+import { followUpTool } from './schedules'
 import type { Schedules } from './schedules';
 
 export const Answer = defineSignal({ name: 'bangent.answer', version: 1, schema: obj({ value: opt(str()), confirmed: opt(bool()), cancelled: opt(bool()) }) })

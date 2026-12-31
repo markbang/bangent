@@ -331,7 +331,7 @@ export class RuntimeDO extends DurableObject<Env> {
     const now = Date.now()
     const item = saved.schedules.find(job => !job.paused && job.due <= now)
     if (!item) {this.nextSchedule(saved); return}
-    const { message, next } = await fire(this.env, item, this.info, now)
+    const { message, next } = await fire(this.env, item, this.sessionId, now)
     const id = crypto.randomUUID()
     await this.root.commit(async tx => {
       const chat = await tx.doc(Chat, this.root.id)

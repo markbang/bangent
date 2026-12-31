@@ -11,6 +11,17 @@ export class ComputerDO extends DurableObject implements Computer {
   async context(id: string): Promise<SessionContext> {
     return { session: { id, cwd: '/projects/demo', project: 'demo', title: 'Test' }, model: { provider: 'fake', id: 'fake' }, memory: 'remember this', capture: `test-context-${id}`, brief: { revision: '1', body: 'project brief' } }
   }
+  async digest(id: string, since: number) {
+    const at = await this.ctx.storage.get<number>('reply-at') ?? Date.now() - 1000
+    await this.ctx.storage.put('reply-at', at)
+    return [
+      { id, title: 'Same chat', excerpt: 'Do not include', at },
+      { id: 'old', title: 'Old', excerpt: 'Not new', at: since },
+      { id: 'other', title: 'Release\nreview', excerpt: 'Shipped. token=hidden', at },
+      { id: 'other', title: 'Duplicate', excerpt: 'Not again', at },
+      { id: 'future', title: 'Not yet', excerpt: 'Future', at: Date.now() + 1000 },
+    ]
+  }
   async recordUsage(id: string, call: Parameters<Computer['recordUsage']>[1]) {
     await this.ctx.storage.put(`${id}:${call.id}`, call)
   }
