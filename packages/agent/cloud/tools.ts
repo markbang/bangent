@@ -1,6 +1,7 @@
 import { defineExtension, defineSignal, defineTool, section, hook, GenerationTask } from '@earendil-works/pi-durable'
 import type { ToolExecutionResult, ToolRegistration } from '@earendil-works/pi-durable';
 import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema'
+import { createPatch, FILE_HEADERS_ONLY } from 'diff'
 import { parseViewProgram } from '@bangent/protocol';
 import type { ChangeProjectDefault, CurrentAnswer, UiDialog } from '@bangent/protocol';
 import { replacement } from '../src/pi/current-answer'
@@ -83,7 +84,8 @@ export function extension(env: Env, host: Host) {
       async execute({ path, edits }) {
         const file = pathOf(path)
         const data = await workspace().read(file)
-        let text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
+        const before = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
+        let text = before
         let end = text.length
         const changes = edits.map(edit => ({ ...edit, index: text.indexOf(edit.oldText) })).sort((a, b) => b.index - a.index)
         for (const { index, oldText, newText } of changes) {
@@ -93,8 +95,12 @@ export function extension(env: Env, host: Host) {
           text = text.slice(0, index) + newText + text.slice(index + oldText.length)
           end = index
         }
+        if (before === text) {return result('The edit would not change the file.', true)}
+        const patch = before.length + text.length <= 512 * 1024 && createPatch(file, before, text, undefined, undefined, {
+          headerOptions: FILE_HEADERS_ONLY, maxEditLength: 1024,
+        })
         await workspace().write(file, new TextEncoder().encode(text), host.info().session.id, await sha256(data))
-        return result('Edited.')
+        return patch && patch.length <= 48_000 ? { ...result('Edited.'), details: { patch } } : result('Edited. Diff too large to preview.')
       },
     }),
     defineTool({

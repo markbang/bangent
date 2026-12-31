@@ -100,6 +100,14 @@ try {
   await run('write', { path: 'test.txt', content: 'Hi' }, 'Written.')
   await run('edit', { path: 'test.txt', edits: [{ oldText: 'Hi', newText: 'Checked' }] }, 'Edited.')
   await run('read', { path: 'test.txt' }, 'Checked')
+  await restart()
+  const folded = await mf.dispatchFetch(`https://test.invalid${path}?compact=1&openui=2`, {
+    headers: { ...owner, accept: 'application/vnd.bangent.folded+json' },
+  })
+  const edits = (await folded.json()).view.messages.flatMap(message => message.folded?.edits?.recent ?? [])
+  check(edits.length === 1 && edits[0].path === 'test.txt', 'folded edit review')
+  const reviewed = await json(`${path}/tool-result?call=${encodeURIComponent(edits[0].id)}`)
+  check(reviewed.details?.patch.includes('--- test.txt') && reviewed.details.patch.includes('-Hi') && reviewed.details.patch.includes('+Checked'), 'original edit patch')
   await tool('ask', { question: 'Choice?', options: ['red', 'blue'] })
   const open = await until(snapshot, page => page.view.dialogs.length)
   const dialog = open.view.dialogs[0].id
