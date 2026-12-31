@@ -127,7 +127,7 @@ for (const step of steps) {
       doc.dispatchEvent(new Event('visibilitychange'))
       break
     case 'pending':
-      if (!doc.body.inert || doc.title !== 'bangent' || !action.aborted || !actionSignal().aborted) {throw new Error('Workspace exposed')}
+      if (doc.body.inert || doc.title !== 'private' || !action.aborted || !actionSignal().aborted) {throw new Error('Workspace concealed or writes allowed')}
       calls.push(`${responses.length} checks`)
       break
     case 'release':

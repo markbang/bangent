@@ -24,7 +24,7 @@ async function resume(page: Page) {
   const confirmed = page.waitForResponse('**/api/auth/me')
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   expect((await confirmed).status()).toBe(200)
-  await expect(page.getByTestId('workspace-frame')).toBeHidden()
+  await expect(page.locator('body')).not.toHaveAttribute('data-workspace-paused', '')
   await expect(page.getByTestId('composer-input')).toBeEditable()
 }
 
@@ -218,7 +218,8 @@ for (const touch of [false, true]) {
       await page.keyboard.down('Space')
       await page.evaluate(() => window.dispatchEvent(new Event('blur')))
       await page.keyboard.up('Space')
-      await expect(page.getByTestId('workspace-frame')).toBeVisible()
+      await expect(page.getByTestId('assistant-text')).toBeVisible()
+      await expect(page.locator('body')).toHaveAttribute('data-workspace-paused', '')
       await expect(original).toHaveCount(0)
       await expect(copy).toHaveCount(0)
       await page.evaluate(() => { delete document.documentElement.dataset.inspecting })
@@ -298,7 +299,8 @@ for (const touch of [false, true]) {
           await expect(page.getByTestId('empty-state')).toBeVisible()
         } else if (action === 'lock') {
           await page.evaluate(() => window.dispatchEvent(new Event('blur')))
-          await expect(page.getByTestId('workspace-frame')).toBeVisible()
+          await expect(page.getByTestId('assistant-text')).toBeVisible()
+          await expect(page.locator('body')).toHaveAttribute('data-workspace-paused', '')
         } else {await press(reply.getByRole('button', { name: '取消' }))}
         await expect(page.locator('html')).toHaveAttribute('data-aborted', 'yes')
         if (action === 'lock') {await resume(page)}

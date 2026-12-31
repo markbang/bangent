@@ -2,12 +2,14 @@ import { create, props } from '@stylexjs/stylex'
 import { useId } from 'react'
 import type { Ref } from 'react'
 import { Button } from './button'
-import { color, space } from './tokens.stylex'
+import { color, radius, shadow, space } from './tokens.stylex'
 
 const styles = create({
   recovery: {
     visibility: 'visible',
-    backgroundColor: 'transparent',
+    backgroundColor: color.surface,
+    borderRadius: radius.lg,
+    boxShadow: shadow.dialog,
     borderWidth: 0,
     padding: space.lg,
     color: color.ink,

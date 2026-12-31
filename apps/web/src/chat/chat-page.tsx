@@ -520,14 +520,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       }, (error) => warn('Marking a chat result as read failed', error))
   }, [sessionId, resultId, scrollRef])
 
-  const needsAttention = visibleSessions.some((session) => session.waiting || session.result)
   useEffect(() => {
-    const title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
-    const update = () => setWorkspaceTitle(needsAttention && document.visibilityState === 'hidden' ? `● ${title}` : title)
-    update()
-    document.addEventListener('visibilitychange', update)
-    return () => document.removeEventListener('visibilitychange', update)
-  }, [activeLabel, needsAttention])
+    setWorkspaceTitle(activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`)
+  }, [activeLabel])
   // An unscoped home lists work across projects even though the composer has a default destination.
   const [projectPanel, setProjectPanel] = useState<{ project: string; kind: 'memory' | 'work' }>()
   const panelProject = projectPanel?.kind === 'work' ? routeProject ?? '' : currentProject

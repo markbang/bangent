@@ -41,7 +41,7 @@ export function observeResultEnd(root: HTMLElement, read: () => void) {
   const viewport = window.visualViewport
   const changes = new ResizeObserver(() => check())
   const visible = () => {
-    if (!root.contains(end) || root.closest('[inert], [aria-hidden="true"]')) {return false}
+    if (!root.contains(end) || root.closest('[inert], [data-workspace-paused], [aria-hidden="true"]')) {return false}
     const rect = end.getBoundingClientRect()
     const layer = coveringLayer(root, rect)
     if (layer) {
@@ -74,9 +74,9 @@ export function observeResultEnd(root: HTMLElement, read: () => void) {
     else {cancelAnimationFrame(frame)}
   }, { threshold: 1 })
   observer.observe(end)
-  // Login confirmation can reveal an already intersecting line without moving it.
+  // Recheck a visible result when the workspace can acknowledge it again.
   const workspace = new MutationObserver(check)
-  workspace.observe(document.body, { attributes: true, attributeFilter: ['inert'] })
+  workspace.observe(document.body, { attributes: true, attributeFilter: ['inert', 'data-workspace-paused'] })
   viewport?.addEventListener('resize', check)
   viewport?.addEventListener('scroll', check)
   return () => {
