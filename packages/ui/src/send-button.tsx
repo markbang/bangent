@@ -2,7 +2,7 @@ import { create, props as stylexProps } from '@stylexjs/stylex'
 import { buttonStyles } from './button'
 import { Icon } from './icons'
 import { focusRing } from './styles'
-import { border, breakpoint, pointer, radius, size, space } from './tokens.stylex'
+import { breakpoint, pointer, radius, size, space } from './tokens.stylex'
 
 export interface SendButtonProps {
   mode: 'send' | 'stop'
@@ -20,15 +20,15 @@ const styles = create({
     justifyContent: 'center',
     flexShrink: 0,
     boxSizing: 'border-box',
-    width: { default: size.composerSend, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
-    height: { default: size.composerSend, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    width: { default: size.composerSend, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    height: { default: size.composerSend, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     padding: 0,
     margin: 0,
     backgroundClip: 'padding-box',
     borderStyle: 'solid',
     borderColor: 'transparent',
-    borderWidth: { default: border.rule, [breakpoint.compact]: space.sm },
-    borderRadius: { default: `calc(${radius.md} + ${border.rule})`, [breakpoint.compact]: `calc(${radius.md} + ${space.sm})` },
+    borderWidth: { default: 0, [breakpoint.stack]: space.xs, [pointer.coarse]: space.xs },
+    borderRadius: radius.pill,
     boxShadow: 'none',
     lineHeight: 1,
     cursor: { default: 'pointer', ':disabled': 'default' },
@@ -47,7 +47,7 @@ export function SendButton({ mode, label, disabled = false, onClick, ...props }:
       {...props}
       {...stylexProps(styles.base, buttonStyles.fill, disabled && buttonStyles.disabled, focusRing.ring)}
     >
-      <Icon name={icon[mode]} tone="inherit" />
+      <Icon name={icon[mode]} size={mode === 'send' ? 20 : 16} tone="inherit" />
     </button>
   )
 }

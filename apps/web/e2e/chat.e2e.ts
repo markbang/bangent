@@ -918,6 +918,7 @@ test('the writing line opens above its tools without replacing the focused draft
     const action = (await sendButton.boundingBox())!
     const attachBox = (await attach.boundingBox())!
     expect(line.y + line.height).toBeLessThanOrEqual(attachBox.y)
+    expect(action.y + action.height / 2).toBeCloseTo(attachBox.y + attachBox.height / 2, 0)
     if (width < 768) {
       expect(line.height).toBeLessThan(50)
       for (const target of [action, attachBox, (await model.boundingBox())!]) {expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44)}

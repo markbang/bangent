@@ -16,17 +16,17 @@ const styles = create({
     fontVariantNumeric: 'tabular-nums',
     boxSizing: 'border-box',
     flexShrink: 0,
-    inlineSize: { default: 'calc(13ch + 2 * 0.25rem)', '@container (max-width: 24em)': 'calc(5ch + 2 * 0.25rem)' },
+    inlineSize: { default: 'calc(13ch + 2 * 0.25rem)', '@container (max-width: 28em)': 'calc(5ch + 2 * 0.25rem)' },
     justifyContent: 'flex-end',
   },
   full: {
     minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
-    display: { default: 'inline', '@container (max-width: 24em)': 'none' },
+    display: { default: 'inline', '@container (max-width: 28em)': 'none' },
   },
   percent: {
-    display: { default: 'none', '@container (max-width: 24em)': 'inline' },
+    display: { default: 'none', '@container (max-width: 28em)': 'inline' },
   },
   panel: {
     display: 'flex',
