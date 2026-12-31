@@ -56,9 +56,19 @@ export async function hold(page: Page, read: HomeRead, project?: string, refresh
   const finish = (request: Request) => {
     if (!held.has(request)) {return}
     const failure = request.failure()?.errorText
-    if (failure === 'net::ERR_ABORTED') {note('aborted'); return}
-    note(!failure ? 'finished' : failure === 'net::ERR_FAILED' ? 'failed' : 'network-error')
+    if (failure === 'net::ERR_ABORTED') {
+      note('aborted')
+      if (read !== 'workbench') {return}
+    } else {note(!failure ? 'finished' : failure === 'net::ERR_FAILED' ? 'failed' : 'network-error')}
     done.resolve(request)
+  }
+  const consumed = async (request: Request) => {
+    await expect.poll(async () => {
+      const receipt = await page.evaluate(() => window.workReceipt?.())
+      if (!held.has(request)) {return}
+      if (receipt?.generation === generation && receipt.live && receipt.transferred && receipt.decoded) {return}
+      return { generation, receipt }
+    }, 'Current workbench transfer and page decode').toBeUndefined()
   }
   return {
     ready: ready.promise,
@@ -71,10 +81,16 @@ export async function hold(page: Page, read: HomeRead, project?: string, refresh
         gate.resolve(fail)
         for (;;) {
           const delivered = await done.promise
-          if (!delivered) {continue}
+          if (!delivered || !held.has(delivered)) {continue}
           if (fail) {expect(delivered.failure()).toMatchObject({ errorText: 'net::ERR_FAILED' })}
           else {
-            expect(delivered.failure()).toBeNull()
+            // Chromium can report loadingFailed after a complete transfer. Only the live page can prove consumption.
+            if (read !== 'workbench' || delivered.failure()?.errorText !== 'net::ERR_ABORTED') {expect(delivered.failure()).toBeNull()}
+            if (read === 'workbench') {
+              await consumed(delivered)
+              if (!held.has(delivered)) {continue}
+              note('consumed')
+            }
             expect(delivered.existingResponse()?.ok()).toBe(true)
           }
           if (afterDelivery) {
@@ -84,6 +100,7 @@ export async function hold(page: Page, read: HomeRead, project?: string, refresh
             afterDelivery = undefined
           }
           await stage(page, `${read} ${fail ? 'failed' : 'delivered'}`)
+          if (read === 'workbench' && !fail && held.has(delivered)) {await consumed(delivered)}
           if (held.has(delivered)) {note('painted'); return delivered}
         }
       } finally {

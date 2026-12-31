@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises'
 import { capture, expectPresented } from './capture'
 import { afterDismiss, aimAtEditor, expectStableEntry, frames, hold, observeHome, pressAt, pressOriginal, stage, witnessLayer } from './home-entry'
 import { exhibition, homeStep, test } from './home-project'
+import { observeWorkRead } from './home-work-read'
 
 const draft = '核对周六上午的排班'
 const title = '开馆前的集合安排'
@@ -183,6 +184,7 @@ for (const touch of [true, false]) {
         const sends = watchSends(page)
         try {
           const question = await seed(api, project, scenario.seed)
+          await page.addInitScript(observeWorkRead, { scope, expected: question ? { sessionId: question, project, title } : null })
           await page.goto(home)
           const [initialWork] = await Promise.all([reads.workbench.ready, reads.sessions.ready])
           await expect(page.getByTestId('project-picker')).toContainText(blank?.name ?? project)
@@ -226,7 +228,7 @@ for (const touch of [true, false]) {
           }
           const second = reads[first === 'sessions' ? 'workbench' : 'sessions']
           const delivered = await second.release(name.endsWith('-failed'), name === 'empty-redelivery' ? interrupt : undefined)
-          if (name === 'empty-refresh' || name === 'empty-redelivery') {
+          if (name === 'work-only-refresh' || name === 'empty-refresh' || name === 'empty-redelivery') {
             expect(delivered === initialWork).toBe(false)
             // A fulfilled copy has no browser connection to the server.
             const origin = new URL(home)

@@ -32,7 +32,7 @@ async function reset(api: Client) {
 
 const progress = new WeakMap<BrowserContext, Array<string>>()
 export type HomeRead = 'workbench' | 'sessions' | 'projects' | 'settings'
-export type ReadStep = 'held' | 'continue' | 'upstream-ok' | 'fulfill' | 'aborted' | 'finished' | 'failed' | 'network-error' | 'reject' | 'release' | 'painted'
+export type ReadStep = 'held' | 'continue' | 'upstream-ok' | 'fulfill' | 'aborted' | 'finished' | 'failed' | 'network-error' | 'reject' | 'release' | 'consumed' | 'painted'
 type Step = `${HomeRead}.${number}.${ReadStep}` | 'await-feed' | 'feed-present' | 'feed-absent'
 
 export function homeStep(context: BrowserContext, step: Step) {
@@ -62,6 +62,7 @@ export const test = base.extend<{ bookFair: { api: Client; project: string } }>(
         const state = await page?.evaluate(() => ({
           feed: !!document.querySelector('[data-testid="home-feed"]'),
           retry: document.querySelector('main footer')?.textContent?.includes('重试') ?? false,
+          work: window.workReceipt?.(),
           workResources: performance.getEntriesByType('resource').filter(row => new URL(row.name).pathname === '/api/workbench').length,
         })).catch(() => null)
         process.stderr.write(`home before reset (ms) ${events.join(' ')} reset:${reset} page:${JSON.stringify(state ?? null)}\n`)
