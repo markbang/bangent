@@ -28,7 +28,7 @@ export class BodyTooLargeError extends Error {
 }
 
 /** Reads a request body while enforcing `maxBytes` incrementally so chunked bodies without `Content-Length` fail fast. */
-export async function readBodyWithLimit(request: Request, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
+export async function readBodyWithLimit(request: Pick<Request, 'headers' | 'body'>, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
   const rawLength = request.headers.get('content-length')
   if (rawLength !== null) {
     const declared = Number(rawLength)

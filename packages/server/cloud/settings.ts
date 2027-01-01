@@ -6,17 +6,22 @@ import { modelKey, paths } from '@bangent/protocol'
 import type { SettingsView } from '@bangent/protocol'
 import type { Hono } from 'hono'
 import type { AuthEnv } from '../src/auth/http'
-import type { Catalog, Env } from './env'
+import type { Catalog, Env, Probe } from './env'
+import { ProviderStore } from './provider-store'
+import { providerRoutes } from './providers'
 import { invalid } from './index-store'
 
 export class Settings {
   readonly notifications: ReturnType<typeof ntfyConfig>
+  readonly providers: ProviderStore
   private readonly configurationError?: string
   constructor(
     private env: Env,
     private sql: SqlStorage,
     private catalog: Catalog,
+    private probe: Probe,
   ) {
+    this.providers = new ProviderStore(sql, env.OBJECTS)
     try {
       this.notifications = ntfyConfig(env)
     } catch {
@@ -25,7 +30,10 @@ export class Settings {
   }
 
   view(): SettingsView {
-    const models = this.catalog(this.env)
+    const managed = this.providers.list()
+    const models = this.catalog(this.env, managed.map(({ id, config }) => ({ id, ...config, apiKey: '', headers: {} })))
+    const builtins = new Set(models.map(m => m.provider))
+    for (const { id } of managed) {builtins.delete(id)}
     const provider = this.env.BANGENT_PROVIDER === 'fake' ? 'fake' : 'pi'
     const pref = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE id='model'").toArray()[0]?.value
     const key = pref ?? this.env.BANGENT_MODEL ?? 'openai/gpt-4.1-mini'
@@ -40,11 +48,10 @@ export class Settings {
       status: selected ? 'ready' : 'needs-setup',
       model: selected ? modelKey(selected) : null,
       models,
-      providers: [...new Set(models.map((m) => m.provider))].map((id) => ({ id, key: provider !== 'fake', config: {} })),
+      providers: [...managed, ...[...builtins].map((id) => ({ id, key: provider !== 'fake', config: {} }))],
       modelOverrides: {},
-      agentDir: 'Cloudflare Worker Secrets',
+      agentDir: 'Cloudflare',
       ...(this.configurationError && { error: this.configurationError }),
-      ...(!models.length && { error: 'Set OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY in Worker Secrets.' }),
     }
   }
 
@@ -74,17 +81,10 @@ export class Settings {
       this.sql.exec("INSERT OR REPLACE INTO settings VALUES ('model',?), ('thinking',?)", modelKey(item), thinking ?? '')
       return c.json(this.view())
     })
-    app.on(
-      ['PUT', 'POST', 'DELETE'],
-      ['/api/settings/providers/:provider', paths.settingsModelOverrides, paths.extensions],
-      () => {
-        throw new ApiError(
-          400,
-          'invalid-settings',
-          'Use Worker Secrets for provider keys. Only built-in Worker extensions are supported.',
-        )
-      },
-    )
+    providerRoutes(app, this.providers, this.probe, () => this.view())
+    app.on(['PUT', 'POST', 'DELETE'], [paths.settingsModelOverrides, paths.extensions], () => {
+      throw new ApiError(400, 'invalid-settings', 'Only built-in Worker extensions and model metadata are supported.')
+    })
     app.get(paths.settingsDiagnostics, async (c) => {
       const checkedAt = Date.now()
       const { models, model, status } = this.view()

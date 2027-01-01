@@ -75,7 +75,7 @@ function displayModelName({ id, name }: CatalogModel): string {
 export function modelOptions(catalog: ReadonlyArray<CatalogModel>, t: Translate = translator('en'), locale: Locale = 'en') {
   const models = catalog.map((model) => ({ ...model, label: displayModelName(model) }))
   const first = models[0]?.provider
-  const scope = models.every(({ provider }) => provider === first) ? first : undefined
+  const scope = models.every(({ provider }) => provider === first) ? models[0]?.providerName ?? first : undefined
   const seen = new Set<string>()
   const collisions = new Set<string>()
   for (const { provider, label } of models) {
@@ -87,7 +87,7 @@ export function modelOptions(catalog: ReadonlyArray<CatalogModel>, t: Translate 
   const hasWindows = models.some(({ contextWindow }) => contextWindow !== undefined && contextWindow > 0)
   const choices: Array<ComboboxOption> = models.map((model) => {
     const count = model.contextWindow ? numbers.format(model.contextWindow) : undefined
-    const detail = [!scope && model.provider, collisions.has(`${model.provider}/${model.label}`) && model.id].filter(Boolean).join(' · ')
+    const detail = [!scope && (model.providerName ?? model.provider), collisions.has(`${model.provider}/${model.label}`) && model.id].filter(Boolean).join(' · ')
     return {
       value: modelKey(model), label: model.label, detail: detail || undefined,
       ...(hasWindows && { figure: {
