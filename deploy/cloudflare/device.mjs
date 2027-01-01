@@ -1,45 +1,20 @@
-import { argv, env, file, stdin, write } from 'bun'
-import { mkdir } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { NodeClient } from '../../packages/node/src/client'
-import { credentials, defaults, pair, profile } from '../../packages/node/src/config'
-import { Docker } from '../../packages/node/src/docker'
-import { Runner } from '../../packages/node/src/runner'
-import { Storage } from '../../packages/node/src/storage'
 
-const [home, origin, name] = argv.slice(2)
-await mkdir(home, { mode: 0o700 })
-const path = home + '-storage'
-await mkdir(path)
-await pair(home, origin, (await stdin.text()).trim())
-const config = { ...defaults, name, roots: [path], storage: [{ id: 'disk', kind: 'volume', path, quotaBytes: 50_000_000 }] }
-const stub = {
-  mode: 'docker',
-  async start(task) {
-    const dir = join(task.root, 'workspace')
-    const data = await file(join(dir, 'notes/intro.md')).text()
-    if ((await file(join(task.root, 'job.sh')).text()) !== 'cat notes/intro.md >> result.txt; echo done') {
-      throw new Error('Unexpected command')
-    }
-    await write(
-      join(dir, 'result.txt'),
-      (await file(join(dir, 'result.txt'))
-        .text()
-        .catch(() => '')) + data,
-    )
-  },
-  async follow(_, output) {
-    await output('done\n')
-    return 0
-  },
-  async discard() {},
-}
-const sandbox = env.BANGENT_TEST_DOCKER === '1' ? new Docker(config) : stub
-const runner = new Runner(home, sandbox, new Storage(home, config))
-try {
-  await new NodeClient(await credentials(home), profile(config), runner).run(new AbortController().signal)
-} catch (error) {
-  if (!error.message.startsWith('Connection revoked or replaced')) {
-    throw error
-  }
+export async function startDevice(home, endpoint, name, code) {
+  const cli = (args) => spawn('bun', ['packages/node/src/cli.ts', ...args], {
+    env: { ...process.env, BANGENT_NODE_HOME: home },
+    stdio: ['pipe', 'ignore', 'ignore'],
+  })
+  const pair = cli(['pair', endpoint, process.env.BANGENT_TEST_DOCKER === '1' ? '--docker' : '--allow-host'])
+  pair.stdin.end(code)
+  assert.equal((await once(pair, 'exit'))[0], 0, 'Pairing the test device failed')
+  const path = `${home}-storage`
+  await mkdir(path)
+  const config = { name, roots: [path], storage: [{ id: 'disk', kind: 'volume', path, quotaBytes: 50_000_000 }] }
+  await writeFile(join(home, 'config.json'), JSON.stringify(config))
+  return cli(['start'])
 }

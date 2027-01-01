@@ -155,7 +155,8 @@ await test('first login → discover and test → chat → rotate → restart �
   const key = random()
   const tenant = random()
   const replacement = random()
-  const secrets = [key, tenant, replacement, setupToken]
+  const variable = { name: 'GH_TOKEN', value: random() }
+  const secrets = [key, tenant, replacement, setupToken, variable.value]
   const publicOnly = text => assert.ok(!secrets.some(value => text.includes(value)), 'private credential in response or payload')
   const baseUrl = 'https://models.example/gateway/v1'
   const calls = []
@@ -172,7 +173,8 @@ await test('first login → discover and test → chat → rotate → restart �
       return Response.json({ data: [{ id: 'vendor/chat' }, { id: key }, { id: 'vendor/chat' }, { id: 'test 1' }, { id: 'other' }] })
     }
     if (request.url !== `${baseUrl}/chat/completions`) {return new Response(null, { status: 403 })}
-    const { model, tools } = JSON.parse(payload)
+    const { model, tools, max_completion_tokens, max_tokens, reasoning_effort } = JSON.parse(payload)
+    Object.assign(calls.at(-1), { max: max_completion_tokens ?? max_tokens, effort: reasoning_effort })
     const content = !tools?.length ? 'OK' : `answered by ${model} ${rotated ? 'after' : 'before'} rotation`
     const event = { id: 'fixture', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }
     return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
@@ -185,6 +187,16 @@ await test('first login → discover and test → chat → rotate → restart �
     assert.equal(response.status, expected, `${path}: ${response.status}`)
     return JSON.parse(text)
   }
+  const environment = '/api/settings/environment'
+  assert.equal((await send(environment, variable, {}, 'PUT')).status, 401)
+  await json(environment, variable, 'PUT', { [csrf]: 'wrong' }, 403)
+  await json(`${environment}?unexpected=1`, variable, 'PUT', {}, 400)
+  for (const entry of [{ name: 'BASH_ENV' }, { name: 'PATH' }, { name: 'BAD-NAME' }, { value: 'two\nlines' }, { value: '值'.repeat(1400) }]) {
+    await json(environment, { ...variable, ...entry }, 'PUT', {}, 400)
+  }
+  const [handle] = (await json(environment, variable, 'PUT')).environment
+  assert.equal(handle.name, variable.name)
+  await json(environment, variable, 'PUT', {}, 409)
   const endpoint = '/api/settings/providers'
   const provider = { name: 'Gateway', baseUrl, apiKey: key, api: 'openai-completions', models: ['vendor/chat', 'other'], headers: [{ name: 'X-Tenant', value: tenant }] }
   assert.equal((await send('/', undefined, headers)).headers.get('location'), '/settings')
@@ -203,6 +215,20 @@ await test('first login → discover and test → chat → rotate → restart �
   const path = `${endpoint}/${first.id}`
   assert.equal(view.model, `${first.id}/vendor/chat`)
   assert.equal(view.models[0].providerName, 'Gateway')
+  const tuningPath = '/api/settings/model-overrides'
+  const configure = (override, expected, revision = view.modelRevision) => json(tuningPath, {
+    revision, modelOverrides: { [view.model]: override },
+  }, 'PUT', {}, expected)
+  for (const bad of [{ contextWindow: 1 }, { contextWindow: 4096, maxTokens: 5000 }, { maxTokens: -1 },
+    { thinkingLevels: ['high', 'high'] }, { thinkingLevel: 'low' }, { thinkingLevels: ['off'], thinkingLevel: 'high' },
+    { thinkingLevels: ['unknown'] }, { baseUrl: 'https://elsewhere.example' }]) {
+    await configure(bad, 400)
+  }
+  const override = { contextWindow: 500_000, maxTokens: 128_000, thinkingLevels: ['low', 'high', 'xhigh', 'max'], thinkingLevel: 'high' }
+  const tuned = await configure(override, 200)
+  assert.deepEqual(tuned.modelOverrides, { [view.model]: override })
+  assert.equal(tuned.models[1].contextWindow, view.models[1].contextWindow)
+  await configure({}, 409)
   assert.deepEqual(first.headerNames, ['x-tenant'])
   assert.equal((await send('/', undefined, headers)).status, 200)
   const chat = `/api/sessions/${(await json('/api/sessions', {}, 'POST', {}, 201)).session.id}`
@@ -216,6 +242,9 @@ await test('first login → discover and test → chat → rotate → restart �
     assert.fail(`Expected: ${expected}`)
   }
   await prompt('answered by vendor/chat before rotation')
+  assert.equal(calls.at(-1).effort, 'high')
+  assert.equal(calls.at(-1).max, 128_000)
+  assert.equal((await json(`${chat}/stats`)).contextUsage.contextWindow, 500_000)
   const edit = { ...first.config, id: first.id, revision: first.revision, headers: [{ name: 'x-tenant' }] }
   const count = calls.length
   await json(`${endpoint}/test`, { ...edit, baseUrl: `${baseUrl}/other` }, 'POST', {}, 400)
@@ -227,6 +256,12 @@ await test('first login → discover and test → chat → rotate → restart �
   await restart({})
   const saved = await json('/api/settings/model', { provider: first.id, model: 'other' }, 'PUT')
   assert.equal(saved.model, `${first.id}/other`)
+  assert.deepEqual(saved.environment, [handle])
+  assert.deepEqual(saved.modelOverrides, tuned.modelOverrides)
+  assert.equal((await json(`${chat}/models`)).models[0].thinkingLevel, 'high')
+  const reset = await json(tuningPath, { revision: saved.modelRevision, modelOverrides: {} }, 'PUT')
+  assert.equal(reset.models[0].contextWindow, view.models[0].contextWindow)
+  assert.equal((await json(`${chat}/stats`)).contextUsage.contextWindow, view.models[0].contextWindow)
   assert.ok((await json(`${endpoint}/test`, { ...edit, revision: updated.revision })).ok)
   assert.ok(calls.at(-1).rotated)
   const second = await json(endpoint, { ...provider, name: 'Backup' })

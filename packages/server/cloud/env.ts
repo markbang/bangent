@@ -1,4 +1,4 @@
-import type { CatalogModel, FollowUp, JsonObject, ProviderConfig, SharedSession, UiDialog } from '@bangent/protocol'
+import type { CatalogModel, FollowUp, JsonObject, ModelTunings, ProviderConfig, SharedSession, UiDialog } from '@bangent/protocol'
 import type { VolumeCall } from './storage'
 import type { WorkspaceDO } from './workspace'
 
@@ -42,5 +42,5 @@ export type CustomProvider = ProviderConfig & {
   apiKey: string
   headers: Record<string, string>
 }
-export type Catalog = (env: Env, custom?: Array<CustomProvider>) => Array<CatalogModel>
+export type Catalog = (env: Env, custom?: Array<CustomProvider>, overrides?: ModelTunings) => Array<CatalogModel>
 export type Probe = (provider: CustomProvider, signal: AbortSignal) => Promise<boolean>

@@ -111,12 +111,16 @@ export class Computer extends DurableObject<Env> {
   }
 
   customProviders() {
-    return this.settings.providers.snapshot()
+    return this.settings.snapshot()
+  }
+
+  commandEnvironment() {
+    return this.settings.environment.snapshot()
   }
 
   context(id: string, question = '') {
     const row = this.index.chat(id)
-    const { models, model } = this.settings.view()
+    const { models, model, modelRevision } = this.settings.view()
     const chosen = models.find((m) => modelKey(m) === model)
     const privateChat = !row.shared && !row.archived
     const defaults = privateChat ? this.index.defaults(row.project) : []
@@ -125,7 +129,7 @@ export class Computer extends DurableObject<Env> {
     return {
       session: { ...summary(row), cwd: this.index.project(row.project).path },
       model: chosen ? { provider: chosen.provider, id: chosen.id } : { provider: 'openai', id: 'gpt-4.1-mini' },
-      providerRevision: this.settings.providers.revision,
+      providerRevision: modelRevision,
       thinking: chosen?.thinkingLevel,
       defaults,
       brief,

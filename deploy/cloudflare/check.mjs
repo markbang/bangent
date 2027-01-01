@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { spawn, execFile } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+import { startDevice } from './device.mjs'
 
 async function until(predicate) {
   for (let attempt = 0; attempt < 150; attempt++) {
@@ -201,19 +202,24 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
   t.after(() => rm(tmp, { recursive: true, force: true }))
   const endpoint = (await mf.ready).origin
   async function connect(name, code) {
-    const child = spawn('bun', ['deploy/cloudflare/device.mjs', join(tmp, name), endpoint, name], {
-      stdio: ['pipe', 'ignore', 'inherit'],
-    })
-    child.stdin.end(code)
+    const child = await startDevice(join(tmp, name), endpoint, name, code)
     t.after(() => {
       child.kill()
     })
     const get = async () => (await json('/api/nodes')).nodes.find((n) => n.name === name)
     await until(async () => (await get())?.online)
-    return (await get()).id
+    const device = await get()
+    assert.equal(device.environment, true)
+    return device.id
   }
+  const envPath = '/api/settings/environment'
+  const variable = { name: 'GH_TOKEN', value: crypto.randomUUID() }
+  const configured = await json(envPath, 'PUT', variable)
+  const [handle] = configured.environment
+  assert.deepEqual(Object.keys(handle).sort(), ['name', 'revision'])
+  assert.ok(!JSON.stringify(configured).includes(variable.value))
   async function run(requestId, expected) {
-    const command = 'cat notes/intro.md >> result.txt; echo done'
+    const command = 'set -e; test "${#GH_TOKEN}" = 36; printf "%s\\n" "$GH_TOKEN"; cat notes/intro.md >> result.txt; echo done'
     const count = (await json(chat)).view.messages.length
     const response = await send(`${chat}/bash`, 'POST', { requestId, command })
     assert.equal(response.status, 202)
@@ -222,8 +228,10 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
       return !view.running && view.messages.length > count && view.messages.at(-1).role === 'bashExecution'
     })
     const jobs = (await json('/api/nodes')).jobs
-    assert.equal(jobs[0].state, 'succeeded', JSON.stringify(jobs[0]))
-    assert.match((await json(chat)).view.messages.at(-1).output, /done/)
+    assert.equal(jobs[0].state, 'succeeded')
+    const snapshot = await json(chat)
+    assert.ok(!JSON.stringify({ snapshot, jobs }).includes(variable.value), 'command variable leaked to the chat or job list')
+    assert.match(snapshot.view.messages.at(-1).output, /\[REDACTED\]\ndone/)
     assert.equal(await (await send(`${root}/file?path=result.txt`)).text(), expected)
     await until(async () => !!(await json('/api/sessions')).sessions.find((row) => row.id === session.id)?.result)
     const latest = (await json('/api/sessions')).sessions.find((row) => row.id === session.id).result
@@ -254,6 +262,19 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
   assert.equal(await (await send(file)).text(), txt)
   await connect('second', (await json('/api/nodes/pair', 'POST')).code)
   await run('node-job-2', txt + txt)
+  const otherProject = (await json('/api/projects', 'POST', { name: 'Another' })).project
+  const separate = `/api/sessions/${(await json('/api/sessions', 'POST', { project: otherProject.id })).session.id}`
+  async function verifyEnvironment(length) {
+    const command = `test "\${#GH_TOKEN}" = ${length} && echo verified-${length}`
+    assert.equal((await send(`${separate}/bash`, 'POST', { requestId: crypto.randomUUID(), command })).status, 202)
+    await until(async () => (await json(separate)).view.messages.at(-1)?.output?.includes(`verified-${length}`))
+  }
+  await verifyEnvironment(36)
+  const rotated = await json(envPath, 'PUT', { ...handle, value: crypto.randomUUID().slice(0, 21) })
+  assert.equal((await send(envPath, 'DELETE', handle)).status, 409)
+  await verifyEnvironment(21)
+  await json(envPath, 'DELETE', rotated.environment[0])
+  await verifyEnvironment(0)
   const archive = join(tmp, 'archive')
   const cli = async (url, ...args) =>
     promisify(execFile)('bun', ['scripts/cloud-archive.ts', ...args], {

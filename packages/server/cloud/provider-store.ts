@@ -1,13 +1,11 @@
 import { ApiError } from '@bangent/internal/http'
 import type { ManagedProvider } from '@bangent/protocol'
 import type { CustomProvider } from './env'
+import { SecretBox } from './secret-box'
+import type { Sealed } from './secret-box'
 
-type Encrypted = { description: string; nonce: ArrayBuffer; ciphertext: ArrayBuffer }
+type Encrypted = Sealed & { description: string }
 type Credentials = Pick<CustomProvider, 'apiKey' | 'headers'>
-const encoder = new TextEncoder()
-const keyPath = 'private/provider-key-v1'
-const unavailable = () =>
-  new ApiError(503, 'unavailable', 'Cannot open provider credentials. Check the private R2 bucket and its original key.')
 const changed = () => new ApiError(409, 'invalid-settings', 'Provider settings changed. Reload before editing.')
 
 function describe(row: Pick<Encrypted, 'description'>): ManagedProvider {
@@ -15,14 +13,11 @@ function describe(row: Pick<Encrypted, 'description'>): ManagedProvider {
   return JSON.parse(row.description) as ManagedProvider
 }
 
-/** The catalog only needs public metadata. The separate R2 key is not part of a project, a SQL export or a password rotation. */
 export class ProviderStore {
-  private key?: CryptoKey
+  private readonly box: SecretBox
 
-  constructor(
-    private sql: SqlStorage,
-    private bucket: R2Bucket,
-  ) {
+  constructor(private sql: SqlStorage, bucket: R2Bucket) {
+    this.box = new SecretBox(bucket, 'private/provider-key-v1', () => !this.list().length)
     sql.exec(`CREATE TABLE IF NOT EXISTS providers (
       id TEXT PRIMARY KEY,description TEXT NOT NULL,nonce BLOB NOT NULL,ciphertext BLOB NOT NULL)`)
   }
@@ -37,40 +32,12 @@ export class ProviderStore {
       .join('.')
   }
 
-  private async loadKey(create = false) {
-    if (this.key) {
-      return this.key
-    }
-    try {
-      let object = await this.bucket.get(keyPath)
-      if (!object && create && !this.list().length) {
-        await this.bucket.put(keyPath, crypto.getRandomValues(new Uint8Array(32)), { onlyIf: { etagDoesNotMatch: '*' } })
-        object = await this.bucket.get(keyPath)
-      }
-      if (!object || object.size !== 32) {
-        throw unavailable()
-      }
-      this.key = await crypto.subtle.importKey('raw', await object.arrayBuffer(), 'AES-GCM', false, ['encrypt', 'decrypt'])
-      return this.key
-    } catch {
-      throw unavailable()
-    }
-  }
-
   private async open(row: Encrypted): Promise<CustomProvider> {
-    try {
-      const bytes = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: row.nonce, additionalData: encoder.encode(row.description) },
-        await this.loadKey(),
-        row.ciphertext,
-      )
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Authenticated ciphertext produced by save() for this exact descriptor.
-      const { apiKey, headers } = JSON.parse(new TextDecoder().decode(bytes)) as Credentials
-      const { id, config } = describe(row)
-      return { id, ...config, apiKey, headers }
-    } catch {
-      throw unavailable()
-    }
+    const saved = await this.box.open(row.description, row)
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Authenticated ciphertext produced by save() for this exact descriptor.
+    const { apiKey, headers } = JSON.parse(saved) as Credentials
+    const { id, config } = describe(row)
+    return { id, ...config, apiKey, headers }
   }
 
   async snapshot() {
@@ -112,12 +79,7 @@ export class ProviderStore {
       headerNames: Object.keys(headers),
     }
     const description = JSON.stringify(publicInfo)
-    const nonce = crypto.getRandomValues(new Uint8Array(12))
-    const ciphertext = await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv: nonce, additionalData: encoder.encode(description) },
-      await this.loadKey(true),
-      encoder.encode(JSON.stringify({ apiKey, headers })),
-    )
+    const { nonce, ciphertext } = await this.box.seal(description, JSON.stringify({ apiKey, headers }))
     // No await between the revision check and the write: a slow encryption must never undo a deletion.
     const others = this.check(id, previous)
     if (others.length >= 32 || others.some((item) => item.config.name.toLowerCase() === name.toLowerCase())) {
@@ -128,7 +90,7 @@ export class ProviderStore {
       description=excluded.description,nonce=excluded.nonce,ciphertext=excluded.ciphertext`,
       id,
       description,
-      nonce.buffer,
+      nonce,
       ciphertext,
     )
   }
