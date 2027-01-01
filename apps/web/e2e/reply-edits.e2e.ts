@@ -450,7 +450,7 @@ test('a staged change recorded before the HTTP response stays single through Sto
   await expect(page.getByTestId('user-message')).toHaveText([question, expected])
   await expect(page.getByTestId('pending-message')).toHaveCount(0)
   await input.fill('下一条草稿')
-  await expect(send).toBeDisabled()
+  await expect(send).toHaveCount(0)
   await stop.click()
   await expect(stop).toHaveCount(0)
   await expect(send).toBeDisabled()

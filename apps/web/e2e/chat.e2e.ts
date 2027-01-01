@@ -546,9 +546,22 @@ test('a run belongs to Pi: reloading mid-answer picks the stream back up, and St
   await expect(page.getByTestId('stop-button')).toHaveCount(0)
   await expect(composerInput(page)).toHaveAttribute('placeholder', 'Message')
 
+  await page.setViewportSize({ width: 390, height: 844 })
   await send(page, 'Stop me. [[slow]]')
   await expect(page.getByTestId('assistant-message').last()).toContainText('w2 ')
-  await page.getByTestId('stop-button').click()
+  const stop = page.getByTestId('stop-button')
+  const submit = page.getByTestId('send-button')
+  await expect(stop).toBeVisible()
+  await expect(submit).toHaveCount(0)
+  const slot = (await stop.boundingBox())!
+  const attach = (await page.getByTestId('attach-button').boundingBox())!
+  expect(slot.y + slot.height / 2).toBeCloseTo(attach.y + attach.height / 2, 0)
+  await composerInput(page).fill('another instruction')
+  await expect(stop).toHaveCount(0)
+  await expect(submit).toBeEnabled()
+  expect(await submit.boundingBox()).toEqual(slot)
+  await composerInput(page).clear()
+  await stop.click()
   await expect(page.getByTestId('reply-note').last()).toHaveText('Stopped.')
   await expect(page.getByTestId('stop-button')).toHaveCount(0)
   await send(page, 'still here?')
