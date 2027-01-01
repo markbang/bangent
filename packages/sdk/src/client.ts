@@ -1,7 +1,7 @@
 import { encodeMemoryProject, foldedTranscript, memoryPageHeader, memoryProjectHeader, paths, richViewsHeader } from '@bangent/protocol';
 import type { AnswerAction, CurrentAnswer, FirstMemoryFrame, FollowUpAction, FollowUpsAnswer, Workbench } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
-import type { ComputerInfo, DeviceChoice, Devices, FileManifest, Pairing, Placement, ProjectBrief, ProviderDraft } from '@bangent/protocol'
+import type { CommandVariable, CommandVariableInput, ComputerInfo, DeviceChoice, Devices, FileManifest, Pairing, Placement, ProjectBrief, ProviderDraft } from '@bangent/protocol'
 import type { MemoryPage } from './first-memory'
 import type { ChangeProjectDefault, ChangeProjectMemory, ProjectDefaultCount, ProjectDefaults, ProjectMemoryResult, ToolResult, TrustQuestion } from '@bangent/protocol'
 import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SetupCredentials, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
@@ -212,7 +212,11 @@ export function createClient({ baseUrl = '', collections: lists, richViews, fetc
       }),
       saveModel: (model: ModelRef, thinking?: string) =>
         read<SettingsView>(paths.settingsModel, jsonBody('PUT', { provider: model.provider, model: model.id, ...(thinking !== undefined && { thinking }) })),
-      saveModelOverrides: (modelOverrides: SettingsView['modelOverrides']) => read<SettingsView>(paths.settingsModelOverrides, jsonBody('PUT', { modelOverrides })),
+      saveModelOverrides: (modelOverrides: SettingsView['modelOverrides'], revision?: string) =>
+        read<SettingsView>(paths.settingsModelOverrides, jsonBody('PUT', { modelOverrides, revision })),
+      saveVariable: (variable: CommandVariableInput) => read<SettingsView>(paths.settingsEnvironment, jsonBody('PUT', variable)),
+      removeVariable: ({ name, revision }: CommandVariable) =>
+        read<SettingsView>(paths.settingsEnvironment, jsonBody('DELETE', { name, revision })),
       extensions: (options?: CallOptions) => read<PiExtensionList>(paths.extensions, { ...options }),
       addExtension: (name: string) => read<PiExtensionList>(paths.extensions, jsonBody('POST', { name })),
       removeExtension: (name: string) => read<PiExtensionList>(paths.extensions, jsonBody('DELETE', { name })),

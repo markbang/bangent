@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { compatible, id, parseProfile, Registry } from './registry'
 import type { Device, RecordOfJob } from './registry'
-import { decode, encode, storageId } from './wire'
+import { decode, encode, storageId, validCommandEnvironment } from './wire'
 import type { Call, Entry, Job, MachineMessage, RelayMessage, RunInput, Volume } from './wire'
 
 interface Workspace {
@@ -12,7 +12,10 @@ interface Workspace {
   commit(jobId: string, version: number, changes: Array<Entry>, removed: Array<string>): Promise<number>
   abort(jobId: string): Promise<void>
 }
-interface Env { WORKSPACES: { getByName(project: string): Workspace } }
+interface Env {
+  WORKSPACES: { getByName(project: string): Workspace }
+  COMPUTER?: { getByName(name: string): { commandEnvironment(): Promise<Record<string, string>> } }
+}
 type Connection = { nodeId: string; nonce: string; ready: boolean }
 type PendingVolume = { id: string; resolve: (data: Uint8Array) => void; reject: (error: Error) => void }
 
@@ -77,7 +80,7 @@ export class RelayDO extends DurableObject<Env> {
       const project = url.searchParams.get('project') ?? undefined
       if (project !== undefined && !id(project)) { return error('Invalid project', 400) }
       const nodes = this.#db.devices().map((device) => ({
-        id: device.id, name: 'Node', platform: '', arch: '', gpu: false, storage: [], ...device.profile,
+        id: device.id, name: 'Node', platform: '', arch: '', gpu: false, environment: false, storage: [], ...device.profile,
         online: !!this.#online(device), lastSeen: this.#seen(device), busy: this.#busy(device.id),
       }))
       return json({ nodes, selection: this.#db.selection(project), jobs: this.#db.list(project) })
@@ -171,16 +174,28 @@ export class RelayDO extends DurableObject<Env> {
       throw new Error('Invalid job input')
     }
     const fingerprint = await digest(JSON.stringify([project, command, nodeId, gpu]))
-    const prior = this.#db.get(jobId)
-    if (prior) {
-      if (prior.fingerprint !== fingerprint) { throw new Error('Job ID already used for a different request') }
-      return prior.job
+    const receipt = () => {
+      const prior = this.#db.get(jobId)
+      if (prior && prior.fingerprint !== fingerprint) { throw new Error('Job ID already used for a different request') }
+      return prior?.job
+    }
+    const prior = receipt()
+    if (prior) { return prior }
+    let environment: Record<string, string> | undefined
+    if (this.env.COMPUTER !== undefined) {
+      let saved: unknown
+      try { saved = await this.env.COMPUTER.getByName('owner').commandEnvironment() } catch { /* never forward RPC details */ }
+      // Another start may have reserved this ID during the RPC.
+      const concurrent = receipt()
+      if (concurrent) { return concurrent }
+      if (!validCommandEnvironment(saved)) { throw new Error('Command environment unavailable. Check owner settings.') }
+      if (Object.keys(saved).length) { environment = saved }
     }
     const defaults = this.#db.selection(project)
     if (defaults.storage.length && nodeId && nodeId !== defaults.nodeId) { throw new Error('Storage belongs to another node') }
-    const selection = { ...defaults, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu }
+    const selection = { ...defaults, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu, environment: !!environment }
     const device = this.#db.devices().find((item) => compatible(item, selection) && !this.#busy(item.id) && this.#online(item))
-    if (!device) { throw new Error('No compatible idle node online. Check the node and storage selection.') }
+    if (!device) { throw new Error('No compatible idle node online. Check node selection, storage and node version.') }
     const now = Date.now()
     const job: Job = { jobId, project, nodeId: device.id, state: 'starting', createdAt: now, updatedAt: now, exitCode: null }
     const record: RecordOfJob = { job, fingerprint, seq: 0, renewed: now }
@@ -199,7 +214,7 @@ export class RelayDO extends DurableObject<Env> {
       job.state = 'running'
       this.#db.update(record)
       // Persist the assignment before the only launch. A later connection may resume, never launch.
-      send(ws, { type: 'launch', jobId, project, files, command, gpu: selection.gpu, storage: selection.storage })
+      send(ws, { type: 'launch', jobId, project, files, command, gpu: selection.gpu, storage: selection.storage, environment })
     } catch {
       await this.#interrupt(record, 'Workspace busy or unavailable, or node disconnected during checkout')
     }

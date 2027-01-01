@@ -18,7 +18,7 @@ const events = rows => new Response(rows.map(row => `${row.type ? `event: ${row.
   headers: { 'content-type': 'text/event-stream' },
 })
 
-function reply(api, text) {
+export function reply(api, text, usage) {
   if (api === 'openai-responses') {
     const item = { id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }
     return events([
@@ -26,7 +26,7 @@ function reply(api, text) {
       { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
       { type: 'response.output_text.delta', output_index: 0, delta: text },
       { type: 'response.output_item.done', output_index: 0, item },
-      { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [item] } },
+      { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [item], usage } },
     ])
   }
   if (api === 'openai-completions') {
@@ -64,7 +64,9 @@ export async function providerFixture(request) {
     request.headers.get('x-tenant') === 'private-tenant-value' && (gemini ? url.searchParams.get('alt') === 'sse' : body.model === row.models[0] && body.stream) &&
     (row.api !== 'anthropic-messages' || request.headers.get('anthropic-version') === '2023-06-01')
   calls.push({ valid, id: row?.id, authorized: auth === row?.apiKey, rotated: auth === 'test-only-credential-rotated', tools: !!body.tools?.length,
-    effort: body.reasoning?.effort, probe: payload.includes('Reply OK.') && !/remember this|private memory excerpt|project brief/.test(payload), summary: payload.includes('private memory excerpt') })
+    effort: body.reasoning?.effort ?? body.reasoning_effort, maxTokens: body.max_completion_tokens ?? body.max_tokens ?? body.generationConfig?.maxOutputTokens,
+    budget: body.thinking?.budget_tokens ?? body.generationConfig?.thinkingConfig?.thinkingBudget,
+    probe: payload.includes('Reply OK.') && !/remember this|private memory excerpt|project brief/.test(payload), summary: payload.includes('private memory excerpt') })
   if (!valid) {return new Response(null, { status: 400 })}
   const echo = `${auth} x-tenant ${request.headers.get('x-tenant')}`
   if (mode === 'redirect') {return Response.redirect('https://outside.invalid/', 307)}
@@ -104,18 +106,40 @@ export async function providerChecks({ send, json, check, until, answer, restart
   check(answer(page) === 'Received openai-responses', 'new chat default')
   await restart()
   check((await json(`${path}/summarize`, {})) === 'Received google-generative-ai' && calls.at(-1).summary, 'cold custom summary on persisted selection')
+  const overrides = {
+    'custom-1/gpt-4o': { thinkingLevels: ['high'], maxTokens: 321 },
+    'custom-2/claude-sonnet-4-5': { thinkingLevels: ['minimal'], maxTokens: 4096 },
+    'custom-3/gemini-2.5-flash': { thinkingLevels: ['max'], maxTokens: 32_768 },
+  }
+  await json('/configure', { providers, overrides })
+  for (const [index, budget] of [[2, 1024], [3, 24_576]]) {
+    const p = providers[index]
+    await select(p)
+    await prompt()
+    check(answer(await settled()) === `Received ${p.api}` && calls.at(-1).budget === budget && calls.at(-1).maxTokens === overrides[`${p.id}/${p.models[0]}`].maxTokens,
+      `native ${p.api} thinking and output budgets: ${JSON.stringify(calls.at(-1))}`)
+  }
   await select(providers[1])
   mode = 'ask'
   await prompt()
   const dialog = (await until(() => json(path), page => page.view.dialogs.length)).view.dialogs[0]
   const rotated = { ...providers[1], apiKey: 'test-only-credential-rotated', name: 'Renamed' }
-  await json('/configure', [rotated])
+  await json('/configure', { providers: [rotated], overrides: { 'custom-1/gpt-4o': { thinkingLevels: ['off'], maxTokens: 1 } } })
   check((await json(`${path}/models`)).models[0].providerName === 'Renamed', 'catalog updates during a run')
   check((await send(`${path}/prompt`, { text: 'do not queue on retired provider' })).status === 409, 'no stale credential for new prompts')
   await json(`${path}/ui/${dialog.id}`, { value: 'yes' })
   check(answer(await settled()) === 'Received openai-completions' && calls.at(-1).authorized, 'tool round kept its initial provider')
+  check(calls.at(-1).effort === 'high' && calls.at(-1).maxTokens === 321, 'tool round kept its thinking and output budget')
   await prompt()
   check(answer(await settled()) === 'Received openai-completions' && calls.at(-1).rotated, 'next run uses new credential')
+  check(!calls.at(-1).effort && calls.at(-1).maxTokens === 1, 'next run uses new tuning without stale reasoning')
+  mode = 'ask'
+  await prompt()
+  const parked = (await until(() => json(path), page => page.view.dialogs.length)).view.dialogs[0]
+  await json('/configure', { providers, overrides })
+  await restart()
+  await json(`${path}/ui/${parked.id}`, { value: 'yes' })
+  check(answer(await settled()) === 'Received openai-completions' && calls.at(-1).effort === 'high' && calls.at(-1).maxTokens === 321, 'cold parked run recovers with current levels')
   const backup = await json(`${path}/backup`)
   check(safe(backup), 'no secrets in transcript')
   await json('/configure', [providers[0]])

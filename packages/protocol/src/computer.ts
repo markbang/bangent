@@ -6,6 +6,7 @@ export type Device = {
   platform: string
   arch: string
   executor?: 'host' | 'docker'
+  environment?: boolean
   gpu: boolean
   online: boolean
   busy: boolean

@@ -4,7 +4,7 @@ import type { ModelRef } from '@bangent/protocol'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import { savedWrite } from '../src/pi/current-answer'
 import { ClientError } from './contracts'
-import { Chat, initial, isMessage, sessionEntry, terminalEntry, textOf } from './transcript'
+import { Chat, initial, isMessage, sessionEntry, terminalEntry, textOf, withUsage } from './transcript'
 import type { Saved, Transcript } from './transcript';
 
 type State = { model: ModelRef; thinkingLevel?: string }
@@ -128,7 +128,7 @@ export async function importArchive(root: Conversation, data: unknown) {
     for (const row of rows) {
       const { kind, model, data, head, edits } = row
       const entry = await tx.appendEntry(root.id, {
-        kind, ...(model && { model }), ...(data !== undefined && { data }),
+        kind, ...(model && { model: model.map(withUsage) }), ...(data !== undefined && { data }),
         ...(head !== undefined && { head: head === 'self' || 'id' in row && head === row.id ? 'self' : resolve(head) }),
         ...(edits && { edits: edits.map(edit => ({ ...edit, target: resolve(edit.target) })) }),
       })

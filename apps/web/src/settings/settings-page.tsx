@@ -15,6 +15,8 @@ import { page } from '../page-styles'
 import { useTheme } from '../theme/use-theme'
 import { forget, remember } from '../request-cache'
 import { ComputerSettings } from './computer-settings'
+import { EnvironmentSettings } from './environment-settings'
+import { ModelSettings } from './model-settings'
 import { ProviderSettings } from './provider-settings'
 import { diagnosticsRows, formatCheckedAt } from './diagnostics'
 
@@ -281,7 +283,20 @@ export function SettingsPage() {
         </div>
       </Section>}
 
-      {settings?.computer && <Section id="settings-computer" title={t('computer.title')}><ComputerSettings /></Section>}
+      {settings?.computer && settings.models.length > 0 && (
+        <ModelSettings key={settings.model} settings={settings} onChange={settingsChanged} />
+      )}
+
+      {settings?.computer && (
+        <>
+          <Section id="settings-environment" title={t('environment.title')} hint={t('environment.hint')}>
+            <EnvironmentSettings variables={settings.environment ?? []} onChange={settingsChanged} />
+          </Section>
+          <Section id="settings-computer" title={t('computer.title')}>
+            <ComputerSettings needsEnvironment={!!settings.environment?.length} />
+          </Section>
+        </>
+      )}
 
       <section aria-labelledby="settings-diagnostics" {...props(styles.section)}>
         <div {...props(styles.diagnosticsActions)}>

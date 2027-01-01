@@ -106,7 +106,7 @@ function PairCode({ pairing, close }: { pairing: Pairing; close: () => void }) {
   )
 }
 
-export function ComputerSettings() {
+export function ComputerSettings({ needsEnvironment }: { needsEnvironment: boolean }) {
   const { t } = useI18n()
   const { run, busy, alert } = useAction()
   const [data, setData] = useState<{ info: ComputerInfo; nodes: Array<Device> }>()
@@ -220,6 +220,7 @@ export function ComputerSettings() {
                 </Button>
               )}
             </div>
+            {needsEnvironment && !node.environment && <p {...props(styles.note)}>{t('environment.upgrade')}</p>}
             {placed && <p {...props(styles.note)}>{t('computer.inUse')}</p>}
             {remove === node.id && (
               <div {...props(styles.row)}>

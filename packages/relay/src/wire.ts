@@ -2,7 +2,7 @@ export const chunkSize = 1024 * 1024
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
 export type Storage = { id: string; kind: 'volume'; quotaBytes: number; readOnly: false }
   | { id: string; kind: 'directory'; readOnly: boolean }
-export type Profile = { name: string; platform: string; arch: string; executor?: 'host' | 'docker'; gpu: boolean; storage: Array<Storage> }
+export type Profile = { name: string; platform: string; arch: string; executor?: 'host' | 'docker'; environment?: boolean; gpu: boolean; storage: Array<Storage> }
 export type Selection = { nodeId: string | null; gpu: boolean; storage: Array<string> }
 export type RunInput = { project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
 export type Job = {
@@ -34,6 +34,7 @@ export type Launch = {
   storage: Array<string>
   files: Array<Entry>
   command: string
+  environment?: Record<string, string>
 }
 export type Operation =
   | { type: 'read'; path: string; offset: number }
@@ -49,6 +50,35 @@ export type RelayMessage = Launch
   | { type: 'stop'; jobId: string }
   | { type: 'reply'; jobId: string; seq: number; data?: string; error?: string }
   | { type: 'volume'; id: string; request: VolumeRequest }
+
+// Execution policy belongs to the device, never to a job. Check both ends of the wire.
+const reserved = new Set([
+  '__PROTO__', 'CONSTRUCTOR', 'PROTOTYPE', '_', 'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'PWD', 'OLDPWD', 'CDPATH',
+  'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'LOCPATH', 'GCONV_PATH', 'NLSPATH', 'TZDIR', 'ENV', 'IFS', 'SHELLOPTS',
+  'SHLVL', 'POSIXLY_CORRECT', 'GLOBIGNORE', 'PROMPT_COMMAND', 'PS0', 'PS1', 'PS2', 'PS3', 'PS4', 'HISTFILE', 'HISTCONTROL',
+  'DIRSTACK', 'GROUPS', 'EUID', 'UID', 'PPID', 'RANDOM', 'SRANDOM', 'SECONDS', 'LINENO', 'FUNCNAME', 'PIPESTATUS',
+  'OPTARG', 'OPTIND', 'HOSTNAME', 'HOSTTYPE', 'MACHTYPE', 'OSTYPE', 'EPOCHSECONDS', 'EPOCHREALTIME', 'BASH', 'BASHOPTS',
+  'BASHPID', 'PYTHONHOME', 'PYTHONPATH', 'PYTHONSTARTUP', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'RUBYLIB', 'NODE_OPTIONS',
+  'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'NODE_REPL_HISTORY', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_COMPILE_CACHE',
+  'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'GIT_EXEC_PATH', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS',
+])
+const reservedPrefix = /^(?:BANGENT|BASH|LD|DYLD|LC|DOCKER|BUILDKIT|BUILDX|BUN|GIT_CONFIG)_/
+const utf8 = new TextEncoder()
+
+export function validCommandVariable(name: string, value: string): boolean {
+  if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)) { return false }
+  const key = name.toUpperCase()
+  return !reserved.has(key) && !reservedPrefix.test(key) && typeof value === 'string' && value.length > 0 && value.length <= 4096
+    && !/[\0\r\n\p{Cs}]/u.test(value) && utf8.encode(value).byteLength <= 4096
+}
+
+export function validCommandEnvironment(value: unknown): value is Record<string, string> {
+  if (!value || typeof value !== 'object' || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) {
+    return false
+  }
+  const entries = Object.entries(value)
+  return entries.length <= 32 && entries.every(([key, item]) => typeof item === 'string' && validCommandVariable(key, item))
+}
 
 export function storageId(id: unknown): id is string {
   return typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(id)

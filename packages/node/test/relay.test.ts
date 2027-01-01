@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, expect } from 'bun:test'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
-import { chunkSize, encode } from '../../relay/src/wire'
+import { chunkSize, encode, validCommandVariable } from '../../relay/src/wire'
 import { NodeClient } from '../src/client'
 import { checkStorage, credentials, defaults, hash, originOf, pair, profile } from '../src/config'
 import type { Config } from '../src/config'
@@ -57,6 +57,7 @@ async function fixture() {
     bindings: { TEST_KEY: key },
     name: 'relay-test', host: '127.0.0.1', modules: true, script: await outputs[0].text(), compatibilityDate: '2026-11-01',
     compatibilityFlags: ['nodejs_compat'], durableObjects: {
+      COMPUTER: { className: 'ComputerFixture', useSQLite: true },
       RELAY: { className: 'RelayDO', useSQLite: true }, WORKSPACES: { className: 'WorkspaceFixture', useSQLite: true },
     },
   }))
@@ -64,7 +65,7 @@ async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bangent-node-test-')))
   const clients: Array<AbortController> = []
   const tasks: Array<Promise<void>> = []
-  type RequestBody = { [key: string]: string | number | boolean | Array<string> | VolumeRequest | undefined }
+  type RequestBody = { [key: string]: string | number | boolean | Array<string> | VolumeRequest | Record<string, string> | null | undefined }
   function api(route: string, body?: RequestBody, method = body ? 'POST' : 'GET') {
     const options: RequestInit = { method, headers: { 'X-Test-Key': key }, signal: AbortSignal.timeout(8000) }
     if (body) { options.body = JSON.stringify(body) }
@@ -82,7 +83,7 @@ async function fixture() {
     assert(value && typeof value === 'object' && 'code' in value && typeof value.code === 'string')
     return value.code
   }
-  async function machine(config: Config = defaults) {
+  async function machine(config: Config = defaults, legacy = false) {
     const home = await mkdtemp(join(root, 'home-'))
     const code = await issue()
     await pair(home, origin, code)
@@ -90,7 +91,9 @@ async function fixture() {
     const docker = new Containers()
     const start = () => {
       const runner = new Runner(home, docker, new Storage(home, config))
-      const client = new NodeClient(auth, profile(config), runner)
+      const hello = profile(config)
+      if (legacy) { delete hello.environment }
+      const client = new NodeClient(auth, hello, runner)
       const controller = new AbortController()
       clients.push(controller)
       const task = client.run(controller.signal).catch(() => {})
@@ -115,6 +118,7 @@ async function fixture() {
   }
   return {
     root, api, origin, json, machine, issue, completed,
+    save: (variables: Record<string, string> | null) => json('/environment', { variables }),
     hibernate: () => mf.unsafeEvictDurableObject('relay-test', 'RelayDO', { name: 'owner', webSockets: 'hibernate' }),
     async [Symbol.asyncDispose]() {
       for (const controller of clients) { controller.abort() }
@@ -161,6 +165,69 @@ test('pairing is single-use; token stays private and revocation cuts off live an
   expect((await env.api('/start', input('revoked'))).status).toBe(409)
   expect(await env.json('/api/nodes')).toMatchObject({ nodes: [], selection: { nodeId } })
 }, 20_000)
+
+test('owner variables follow new jobs across projects and devices, never receipts or incompatible nodes', async () => {
+  await using env = await fixture()
+  const old = await env.machine(defaults, true)
+  const legacy = { nodeId: old.auth.nodeId }
+  const saved = { EXAMPLE_TOKEN: 'fixture-unquoted=$a&b' }
+  await env.save(saved)
+  expect(await env.json('/api/nodes')).toMatchObject({ nodes: [{ environment: false }] })
+  expect((await env.api('/start', input('no-capable-node'))).status).toBe(409)
+  const first = await env.machine()
+  expect((await env.api('/start', { ...input('pinned'), ...legacy })).status).toBe(409)
+  const initial = { ...input('auto'), environment: { FROM_TOOL: 'ignored' } }
+  await Promise.all([env.json('/start', initial), env.json('/start', initial)])
+  await eventually(() => first.docker.starts.length === 1)
+  const task = first.docker.starts[0]
+  expect(task.environment).toEqual(saved)
+  expect(await readFile(join(task.root, 'job.sh'), 'utf8')).toBe(initial.command)
+  for (const state of [await readFile(join(first.home, 'active.json'), 'utf8'), JSON.stringify(await env.json('/api/nodes')),
+    JSON.stringify(await env.json('/api/nodes/jobs/auto'))]) {
+    expect(state).not.toContain(saved.EXAMPLE_TOKEN)
+    expect(state).not.toContain('EXAMPLE_TOKEN')
+  }
+  first.docker.codes.set(task.name, 0)
+  await env.completed('auto')
+  const second = await env.machine()
+  await env.json('/api/nodes/selection', { project: 'other', nodeId: second.auth.nodeId })
+  const job = { ...input('switched'), project: 'other' }
+  await env.json('/start', job)
+  await eventually(() => second.docker.starts.length === 1)
+  expect(second.docker.starts[0].environment).toEqual(saved)
+  expect(old.docker.starts).toHaveLength(0)
+  second.docker.codes.set(second.docker.starts[0].name, 0)
+  await env.completed('switched')
+
+  await env.save(null)
+  expect(await env.json('/start', job)).toMatchObject({ state: 'succeeded' })
+  expect((await env.api('/start', input('rpc-failed'))).status).toBe(409)
+  for (const variables of [{ BASH_ENV: 'file' }, { EXAMPLE_TOKEN: '' }, Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`X${i}`, 'v']))]) {
+    await env.save(variables)
+    expect((await env.api('/start', input('invalid'))).status).toBe(409)
+  }
+  await env.save({})
+  await env.json('/start', { ...input('cleared'), ...legacy })
+  await eventually(() => old.docker.starts.length === 1)
+  expect(old.docker.starts[0].environment).toBeUndefined()
+  old.docker.codes.set(old.docker.starts[0].name, 0)
+  await env.completed('cleared')
+  expect(first.docker.starts).toHaveLength(1)
+  expect(second.docker.starts).toHaveLength(1)
+}, 20_000)
+
+test('command variable names protect the execution environment; limits count UTF-8 bytes', () => {
+  for (const key of ['', '1INVALID', 'A=B', 'bad-name', 'a'.repeat(129), '__proto__', 'BANGENT_NODE_HOME', 'BANGENT_WORKSPACE',
+    'Path', 'HOME', 'BASH_ENV', 'BASHOPTS', 'ENV', 'IFS', 'SHELLOPTS', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'NODE_OPTIONS',
+    'BUN_OPTIONS', 'DOCKER_HOST', 'DOCKER_CONFIG', 'GIT_SSH_COMMAND', 'PYTHONPATH']) {
+    expect(validCommandVariable(key, 'nonempty')).toBe(false)
+  }
+  for (const value of ['', 'a\0b', 'a\rb', 'a\nb', '\uD800', '🐾'.repeat(1024) + 'x']) {
+    expect(validCommandVariable('EXAMPLE_TOKEN', value)).toBe(false)
+  }
+  expect(validCommandVariable('_'.repeat(128), '🐾'.repeat(1024))).toBe(true)
+  expect(validCommandVariable('A', ' \t ')).toBe(true)
+})
 
 test('one launch across reconnects; incremental checkout, rename/delete, modes and bytes survive device switch', async () => {
   await using env = await fixture()
@@ -365,9 +432,14 @@ test.skipIf(process.getuid?.() === 0)('CLI and real host: local consent, direct 
   try {
     await eventually(async () => (await env.api('/api/nodes/selection', { nodeId, storage: ['repo'] })).ok)
     expect(await env.json('/api/nodes')).toMatchObject({
-      nodes: [{ executor: 'host', online: true, storage: [{ id: 'repo', readOnly: false }] }],
+      nodes: [{ executor: 'host', online: true, environment: true, storage: [{ id: 'repo', readOnly: false }] }],
     })
     await env.json('/seed', { data: 'cloud' })
+    const saved = {
+      EXAMPLE_TOKEN: 'fixture-split-token-🌐', PREFIX: 'fixture-', OVERLAP: 'token-🌐!',
+      LITERAL: '  a=$HOME;$(false) "quote" \\雪\t ',
+    }
+    await env.save(saved)
     const script = `set -eu
       test "$PWD" = "$BANGENT_WORKSPACE"
       test -z "\${TEST_NOT_FOR_JOBS:-}"
@@ -375,22 +447,37 @@ test.skipIf(process.getuid?.() === 0)('CLI and real host: local consent, direct 
       test "$(cat "$BANGENT_MOUNTS/repo/existing")" = local
       custom-tool >> "$BANGENT_MOUNTS/repo/live"
       echo once >> result
-      echo running
+      /bin/bash -c 'printf "%s\\n" "$LITERAL"' >&2
+      printf 'running\\n%s' "\${EXAMPLE_TOKEN:0:8}"
       while ! test -f "$BANGENT_MOUNTS/repo/go"; do sleep .1; done
+      printf '%s!\\n' "\${EXAMPLE_TOKEN:8}" >&2
       echo 完成 >&2`
     const job = { ...input('native'), command: script }
     await env.json('/start', job)
     await eventually(async () => JSON.stringify(await env.json('/api/nodes/jobs/native')).includes(String.raw`running\n`))
+    const journal = await Bun.file(join(home, 'active.json')).json()
+    const local = join(home, journal.name, 'status.json')
+    const before = '[REDACTED]\nrunning\n'
+    expect(await Bun.file(local).json()).toMatchObject({ tail: before })
+    expect(await env.json('/api/nodes/jobs/native')).toMatchObject({ output: before })
+    expect(JSON.stringify(journal)).not.toContain(saved.EXAMPLE_TOKEN)
+    await env.save({ EXAMPLE_TOKEN: 'rotated' })
     proc.kill('SIGKILL')
     await proc.exited
     expect(await run('mode', 'docker')).toBe(1)
     await writeFile(join(data, 'go'), 'go')
+    const result = { output: `${before}[REDACTED]\n完成\n`, exitCode: 0 }
+    await eventually(async () => (await Bun.file(local).json()).exit === 0)
+    expect(await Bun.file(local).json()).toMatchObject({ tail: result.output })
     proc = start()
-    expect(await env.completed('native')).toMatchObject({ output: 'running\n完成\n', exitCode: 0 })
+    expect(await env.completed('native')).toMatchObject(result)
     expect(await env.json('/stats')).toMatchObject({ stages: 1 })
-    expect(await env.json('/run', job)).toEqual({ output: 'running\n完成\n', exitCode: 0 })
+    expect(await env.json('/run', job)).toEqual(result)
+    expect(await env.json('/run', { ...input('updated'), command: 'test "${#EXAMPLE_TOKEN}" = 7 && echo "$EXAMPLE_TOKEN"' }))
+      .toEqual({ output: '[REDACTED]\n', exitCode: 0 })
+    await env.save({})
     expect(await readFile(join(data, 'live'), 'utf8')).toBe('from-host')
-    expect(await env.json('/run', { ...input('readback'), command: 'sleep 30 & cat result; exit 7' })).toEqual({ output: 'once\n', exitCode: 7 })
+    expect(await env.json('/run', { ...input('readback'), command: 'test -z "${EXAMPLE_TOKEN:-}" || exit 9; sleep 30 & cat result; exit 7' })).toEqual({ output: 'once\n', exitCode: 7 })
     await env.json('/start', { ...input('cancel'), command: `echo no > discard; (sleep 1; touch "$BANGENT_MOUNTS/repo/late") & echo ready; wait` })
     await eventually(async () => JSON.stringify(await env.json('/api/nodes/jobs/cancel')).includes('ready'))
     await env.json('/api/nodes/jobs/cancel/stop', {})
@@ -408,6 +495,59 @@ test.skipIf(process.getuid?.() === 0)('CLI and real host: local consent, direct 
   expect(await Bun.file(join(home, 'docker-called')).exists()).toBe(true)
 }, 30_000)
 
+test.skipIf(process.getuid?.() === 0)('Docker CLI boundary: only attached stdin carries variables, truncated input never runs the script', async () => {
+  await using env = await fixture()
+  const home = join(env.root, 'state')
+  await mkdir(home)
+  await pair(home, env.origin, await env.issue(), 'docker')
+  // Stand in for the engine but execute the real container entrypoint in a clean Bash.
+  await writeFile(join(env.root, 'docker'), `#!/bin/bash
+set -eu
+[[ $* != *fixture-private* && $* != *EXAMPLE_TOKEN* && -z \${EXAMPLE_TOKEN+x} ]] || exit 1
+case $1 in
+  info) echo linux ;;
+  image|rm) ;;
+  create)
+    [[ " $* " == *' --interactive --log-driver none '* ]] || exit 1
+    printf '%s' "\${!#}" > "$BANGENT_NODE_HOME/entry" ;;
+  start)
+    [[ $2 == --attach && $3 == --interactive ]] || exit 1
+    cd "$BANGENT_NODE_HOME"/projects/*
+    entry=$(<"$BANGENT_NODE_HOME/entry")
+    mount=/run/bangent-job
+    if [[ -e "$BANGENT_NODE_HOME/truncate" ]]; then
+      head -n 1 | env -i /bin/bash -c "\${entry/$mount/job.sh}"
+    else
+      exec env -i /bin/bash -c "\${entry/$mount/job.sh}"
+    fi ;;
+  inspect) if [[ -e "$BANGENT_NODE_HOME/truncate" ]]; then echo exited:125; else echo exited:0; fi ;;
+  *) exit 1 ;;
+esac\n`, { mode: 0o755 })
+  const proc = Bun.spawn([...cliCommand(), 'start'], {
+    env: { ...Bun.env, PATH: `${env.root}:${Bun.env.PATH}`, BANGENT_NODE_HOME: home }, stdout: 'pipe', stderr: 'pipe',
+  })
+  try {
+    const { nodeId } = await credentials(home)
+    await eventually(async () => (await env.api('/api/nodes/selection', { nodeId })).ok)
+    const secret = '  fixture-private=☃\\"; $(exit 3)\t '
+    const bulk = Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`V${i}`, String(i).padEnd(4096, '\\')]))
+    await env.save({ EXAMPLE_TOKEN: secret, ...bulk })
+    const command = `set -eu
+      test "\${#V30}" = 4096
+      if read -r left; then exit 2; fi
+      printf '%s\\n' "$EXAMPLE_TOKEN" >&2
+      printf '%s' "$V30"`
+    expect(await env.json('/run', { ...input('attached'), command })).toEqual({ output: '[REDACTED]\n[REDACTED]', exitCode: 0 })
+    await writeFile(join(home, 'truncate'), '')
+    await env.save({ EXAMPLE_TOKEN: secret })
+    expect(await env.json('/run', { ...input('truncated'), command: 'echo must-not-start' })).toEqual({ output: '', exitCode: 125 })
+  } finally {
+    proc.kill()
+    await proc.exited
+    for (const stream of [proc.stdout, proc.stderr]) { expect(await new Response(stream).text()).not.toContain('fixture-private') }
+  }
+}, 20_000)
+
 test.skipIf(Bun.env.BANGENT_TEST_DOCKER !== '1')('CLI and real Docker: isolation, detached execution and local cache reuse', async () => {
   await using env = await fixture()
   const home = join(env.root, 'state')
@@ -422,7 +562,7 @@ test.skipIf(Bun.env.BANGENT_TEST_DOCKER !== '1')('CLI and real Docker: isolation
     ],
   }
   await writeFile(join(home, 'config.json'), JSON.stringify(config))
-  const docker = new Docker(config)
+  const docker = new Docker(config, home)
   await docker.verify()
   const options = { env: { ...Bun.env, BANGENT_NODE_HOME: home } }
   const command = cliCommand()
@@ -435,6 +575,8 @@ test.skipIf(Bun.env.BANGENT_TEST_DOCKER !== '1')('CLI and real Docker: isolation
   try {
     const { nodeId } = await credentials(home)
     await eventually(async () => (await env.api('/api/nodes/selection', { nodeId, storage: ['input', 'output'] })).ok)
+    const secret = 'docker-fixture-变量 "quoted" $(false)'
+    await env.save({ EXAMPLE_TOKEN: secret })
     const script = `set -eu
       test "$(id -u)" -ne 0
       test ! -S /var/run/docker.sock
@@ -445,14 +587,23 @@ test.skipIf(Bun.env.BANGENT_TEST_DOCKER !== '1')('CLI and real Docker: isolation
       test ! -f /forbidden
       mkdir -p node_modules && echo installed > node_modules/package
       echo stored > /mnt/output/data && echo local > /cache/proof
-      echo synced > result && echo running && sleep 4 && echo done >&2`
+      echo synced > result && printf 'running\\n%s' "\${EXAMPLE_TOKEN:0:8}"
+      sleep 4 && printf '%s\\ndone\\n' "\${EXAMPLE_TOKEN:8}" >&2`
     await env.json('/start', { ...input('real'), command: script })
     await eventually(async () => JSON.stringify(await env.json('/api/nodes/jobs/real')).includes(String.raw`running\n`), 20_000)
+    const { name } = await Bun.file(join(home, 'active.json')).json()
+    const inspect = Bun.spawn(['docker', 'inspect', '--format', '{{.HostConfig.LogConfig.Type}} {{json .Config}}', name], { stdout: 'pipe' })
+    const metadata = await new Response(inspect.stdout).text()
+    expect(await inspect.exited).toBe(0)
+    expect(metadata.startsWith('none ')).toBe(true)
+    expect(metadata).not.toContain('docker-fixture')
+    expect(metadata).not.toContain('EXAMPLE_TOKEN')
     proc.kill('SIGKILL')
     await proc.exited
     proc = start()
     await eventually(async () => JSON.stringify(await env.json('/api/nodes/jobs/real')).includes('succeeded'), 20_000)
-    expect(await env.json('/api/nodes/jobs/real')).toMatchObject({ output: 'running\ndone\n' })
+    expect(await env.json('/api/nodes/jobs/real')).toMatchObject({ output: 'running\n[REDACTED]\ndone\n' })
+    await env.save({})
     expect(await env.json('/run', { ...input('again'), command: 'cat result node_modules/package /mnt/output/data /cache/proof' }))
       .toEqual({ output: 'synced\ninstalled\nstored\nlocal\n', exitCode: 0 })
   } finally {
