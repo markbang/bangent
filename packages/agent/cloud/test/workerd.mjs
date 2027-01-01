@@ -106,8 +106,16 @@ try {
   const folded = await mf.dispatchFetch(`https://test.invalid${path}?compact=1&openui=2`, {
     headers: { ...owner, accept: 'application/vnd.bangent.folded+json' },
   })
-  const edits = (await folded.json()).view.messages.flatMap(message => message.folded?.edits?.recent ?? [])
+  const editTrace = (await folded.json()).view.messages.find(message => message.folded?.edits)?.folded
+  const edits = editTrace?.edits.recent ?? []
   check(edits.length === 1 && edits[0].path === 'test.txt', 'folded edit review')
+  const { epoch, traceEpoch, from, end } = editTrace
+  const range = `${path}/history?compact=1&openui=2&after=${epoch}:${from}&traceEpoch=${traceEpoch}`
+  const detail = await json(`${range}&end=${end}`)
+  check(detail.messages.length === end - from && detail.after === null, 'expanding an earlier trace must stop before the next turn')
+  check(detail.messages.some(message => message.role === 'toolResult' && message.toolCallId === edits[0].id), 'expanded edit result')
+  check((await json(range)).messages.length > detail.messages.length, 'unbounded history includes the following turn')
+  check((await send(`${range}&end=${from - 1}`)).status === 409, 'reject reversed history range')
   const reviewed = await json(`${path}/tool-result?call=${encodeURIComponent(edits[0].id)}`)
   check(reviewed.details?.patch.includes('--- test.txt') && reviewed.details.patch.includes('-Hi') && reviewed.details.patch.includes('+Checked'), 'original edit patch')
   await tool('ask', { question: 'Choice?', options: ['red', 'blue'] })
