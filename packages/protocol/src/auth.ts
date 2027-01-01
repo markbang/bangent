@@ -6,6 +6,7 @@ export const loginGenerationHeader = 'x-bangent-login-generation'
 export const loginConflictHeader = 'x-bangent-login-conflict'
 
 export const minPasswordLength = 8
+export const ownerMinPasswordLength = 16
 
 /** Compares two byte strings without returning early on the first differing byte. */
 export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -17,7 +18,9 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
 
 export type Credentials = { email: string; password: string }
 
-export type AuthState = { setupRequired: boolean }
+export type SetupCredentials = Credentials & { setupToken?: string }
+
+export type AuthState = { setupRequired: boolean; setupTokenRequired?: boolean }
 
 /** The answer of setup, login and `GET /api/auth/me`. */
 export type SignedIn = { user: { email: string } }

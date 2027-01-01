@@ -5,7 +5,8 @@ import { clearReadingPositions } from '../chat/reading-position'
 
 const { auth } = createClient({ fetch: authFetch })
 
-export const setupRequired = async () => (await auth.state()).setupRequired
+export const setupState = (signal?: AbortSignal) => auth.state({ signal })
+export const setupRequired = async () => (await setupState()).setupRequired
 
 export type Viewer = { kind: 'owner'; readingScope: string | undefined } | { kind: 'guest' }
 export const ViewerContext = createContext<Viewer | undefined>(undefined)
@@ -65,7 +66,7 @@ export async function prepareLogin(signal: AbortSignal) {
 const reauth = () => new URLSearchParams(window.location.search).get('reauth') === '1'
 
 /** Never queue credentials behind another tab's sign-in or adopt its response as this form's destination. */
-async function submit(kind: 'setup' | 'login', email: string, password: string, signal: AbortSignal) {
+async function submit(kind: 'setup' | 'login', email: string, password: string, signal: AbortSignal, setupToken?: string) {
   const send = async () => {
     signal.throwIfAborted()
     if (!sameDocumentLogin()) {conflict()}
@@ -80,7 +81,8 @@ async function submit(kind: 'setup' | 'login', email: string, password: string, 
       return response
     } })
     try {
-      await client.auth[kind]({ email, password })
+      if (kind === 'setup') {await client.auth.setup({ email, password, setupToken })}
+      else {await client.auth.login({ email, password })}
     } catch (error) {
       if (kind === 'setup') {throw error}
       signal.throwIfAborted()
@@ -119,7 +121,7 @@ async function submit(kind: 'setup' | 'login', email: string, password: string, 
 }
 
 export const login = (email: string, password: string, signal: AbortSignal) => submit('login', email, password, signal)
-export const setup = (email: string, password: string, signal: AbortSignal) => submit('setup', email, password, signal)
+export const setup = (email: string, password: string, signal: AbortSignal, setupToken?: string) => submit('setup', email, password, signal, setupToken)
 
 /** `next` from the URL when it is a path on this origin; else the app. */
 export function nextPath(search: string): string {
