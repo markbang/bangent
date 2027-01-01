@@ -9,9 +9,13 @@ export function providerBase(input: string) {
   if (raw.length > 1024 || !/^https:\/\//i.test(raw) || /[\s?#\\]/.test(raw)) {
     return
   }
-  const url = URL.parse(raw)
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    return
+  }
   if (
-    !url ||
     url.username ||
     url.password ||
     !url.hostname.includes('.') ||

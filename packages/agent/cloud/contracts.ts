@@ -1,4 +1,4 @@
-import type { ChangeProjectDefault, ProjectDefault, DirectoryEntry, ModelRef, SessionResult, SessionSummary, TokenTotals } from '@bangent/protocol'
+import type { ChangeProjectDefault, ProjectDefault, DirectoryEntry, ModelRef, ProviderConfig, SessionResult, SessionSummary, TokenTotals } from '@bangent/protocol'
 
 export type Settings = {
   BANGENT_PROVIDER?: string
@@ -6,14 +6,10 @@ export type Settings = {
   ANTHROPIC_API_KEY?: string
   GEMINI_API_KEY?: string
 }
-export type CustomProvider = {
+export type CustomProvider = ProviderConfig & {
   id: string
-  name: string
-  api: 'openai-responses' | 'openai-completions' | 'anthropic-messages' | 'google-generative-ai'
-  baseUrl: string
   apiKey: string
   headers: Record<string, string>
-  models: Array<string>
 }
 export type SessionContext = {
   providerRevision?: string

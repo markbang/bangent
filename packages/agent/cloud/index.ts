@@ -486,6 +486,9 @@ export class RuntimeDO extends DurableObject<Env> {
       } catch (error) {
         if (error instanceof Error && error.name === 'ConversationBusy') {return Response.json({ error: 'busy' }, { status: 409 })}
         if (error instanceof SyntaxError || error instanceof URIError) {return Response.json({ error: 'invalid-body' }, { status: 400 })}
+        if (error instanceof ClientError && error.message === 'model-unavailable') {
+          return Response.json({ error: { code: 'model-unavailable', message: 'Choose an available model before continuing this chat.' } }, { status: 409 })
+        }
         if (error instanceof ClientError) {return Response.json({ error: error.message }, { status: error.status })}
         throw error
       }

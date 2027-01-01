@@ -121,7 +121,7 @@ export async function providerChecks({ send, json, check, until, answer, restart
   await json('/configure', [providers[0]])
   const count = calls.length
   const unavailable = await send(`${path}/prompt`, { text: 'blocked' })
-  check(unavailable.status === 409 && (await unavailable.json()).error === 'model-unavailable' && await json(`${path}/summarize`, {}) === null, 'no fallback after provider deletion')
+  check(unavailable.status === 409 && (await unavailable.json()).error.code === 'model-unavailable' && await json(`${path}/summarize`, {}) === null, 'no fallback after provider deletion')
   await json('/api/sessions/clone/restore', backup)
   check((await send('/api/sessions/clone/prompt', { text: 'blocked' })).status === 409, 'restored chat does not silently change host')
   await json('/configure', [])

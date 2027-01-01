@@ -203,6 +203,9 @@ export function useSubmissions(session: string | undefined, load: SessionLoad, h
       replace({ ...sending, attachmentIds, status: 'unconfirmed' })
       return
     }
+    if (delivery.status === 'refused' && delivery.error.code === 'model-unavailable') {
+      return fail(feedRef.current.t('provider.unavailable'))
+    }
     if (edit && delivery.status === 'refused' && [400, 409].includes(delivery.error.status)) {
       refreshPage()
       return fail(feedRef.current.t('compose.answerRefused'))

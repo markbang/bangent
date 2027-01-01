@@ -110,6 +110,10 @@ function ProviderEditor({ existing, settings, saved, cancel }: EditorProps) {
       requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus())
       return
     }
+    if (action === 'save' && !existing && settings.providers.filter((p) => p.managed).length >= 32) {
+      setError(t('provider.limit'))
+      return
+    }
     const draft: ProviderDraft = {
       ...(existing && { id: existing.id, revision: existing.revision }),
       name: name.trim(),
@@ -199,7 +203,7 @@ function ProviderEditor({ existing, settings, saved, cancel }: EditorProps) {
             ? 'https://generativelanguage.googleapis.com/v1beta'
             : protocol === 'anthropic-messages'
               ? 'https://api.anthropic.com/v1'
-              : 'https://api.example.com/v1'
+              : 'https://api.openai.com/v1'
         }
         required
         disabled={!!busy}

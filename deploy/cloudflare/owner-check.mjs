@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 
@@ -12,14 +13,14 @@ const csrf = 'x-csrf-token'
 const random = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex')
 const credentials = () => ({ email: 'owner@example.test', password: random() })
 
-function options(bindings) {
+function options(bindings, outboundService) {
   return convertV4MiniflareOptions({
     host: '127.0.0.1',
     modules: true,
     scriptPath: '.wrangler/bundle/worker.js',
     compatibilityDate: '2026-12-01',
     compatibilityFlags: ['nodejs_compat', 'fetch_redirect_error'],
-    bindings: { BANGENT_PROVIDER: 'fake', ...bindings },
+    bindings,
     durableObjects: {
       COMPUTER: { className: 'ComputerDO', useSQLite: true },
       WORKSPACES: { className: 'WorkspaceDO', useSQLite: true },
@@ -27,18 +28,18 @@ function options(bindings) {
       RELAY: { className: 'RelayDO', useSQLite: true },
     },
     r2Buckets: ['OBJECTS'],
-    outboundService: () => new Response(null, { status: 403 }),
+    outboundService: outboundService ?? (() => new Response(null, { status: 403 })),
   })
 }
 
-function site(t, secrets) {
-  const mf = new Miniflare(options(secrets))
+function site(t, secrets, outboundService) {
+  const mf = new Miniflare(options(secrets, outboundService))
   t.after(() => mf.dispose())
   return {
-    restart: (bindings) => mf.setOptions(options(bindings)),
-    send: (path, body, headers) => mf.dispatchFetch(origin + path, {
+    restart: (bindings) => mf.setOptions(options(bindings, outboundService)),
+    send: (path, body, headers, method = body === undefined ? 'GET' : 'POST') => mf.dispatchFetch(origin + path, {
       redirect: 'manual',
-      method: body === undefined ? 'GET' : 'POST',
+      method,
       headers: { origin, 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),
     }),
@@ -147,4 +148,94 @@ await test('deployment credentials win and their removal never enables setup', a
   assert.equal((await send('/setup')).status, 503)
   assert.equal((await send(setup, attempt)).status, 503)
   assert.equal((await send(state)).status, 503)
+})
+
+await test('first login → discover and test → chat → rotate → restart → remove without rerouting history', async (t) => {
+  const setupToken = random()
+  const key = random()
+  const tenant = random()
+  const replacement = random()
+  const secrets = [key, tenant, replacement, setupToken]
+  const publicOnly = text => assert.ok(!secrets.some(value => text.includes(value)), 'private credential in response or payload')
+  const baseUrl = 'https://models.example/gateway/v1'
+  const calls = []
+  const { send, restart } = site(t, { BANGENT_SETUP_TOKEN: setupToken }, async request => {
+    const payload = await request.text()
+    publicOnly(request.url + payload)
+    const authorization = request.headers.get('authorization')
+    const rotated = authorization === `Bearer ${replacement}`
+    calls.push({ rotated, url: request.url })
+    if ((!rotated && authorization !== `Bearer ${key}`) || request.headers.get('x-tenant') !== tenant) {
+      return Response.json({ error: { message: tenant } }, { status: 401 })
+    }
+    if (request.url === `${baseUrl}/models`) {
+      return Response.json({ data: [{ id: 'vendor/chat' }, { id: key }, { id: 'vendor/chat' }, { id: 'test 1' }, { id: 'other' }] })
+    }
+    if (request.url !== `${baseUrl}/chat/completions`) {return new Response(null, { status: 403 })}
+    const { model, tools } = JSON.parse(payload)
+    const content = !tools?.length ? 'OK' : `answered by ${model} ${rotated ? 'after' : 'before'} rotation`
+    const event = { id: 'fixture', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }
+    return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+  })
+  const headers = session(await send(setup, { ...credentials(), setupToken }))
+  async function json(path, body, method, extra = {}, expected = 200) {
+    const response = await send(path, body, { ...headers, ...extra }, method)
+    const text = await response.text()
+    publicOnly(text)
+    assert.equal(response.status, expected, `${path}: ${response.status}`)
+    return JSON.parse(text)
+  }
+  const endpoint = '/api/settings/providers'
+  const provider = { name: 'Gateway', baseUrl, apiKey: key, api: 'openai-completions', models: ['vendor/chat', 'other'], headers: [{ name: 'X-Tenant', value: tenant }] }
+  assert.equal((await send('/', undefined, headers)).headers.get('location'), '/settings')
+  assert.equal((await send(endpoint, provider)).status, 401)
+  await json(endpoint, provider, 'POST', { [csrf]: 'wrong' }, 403)
+  for (const patch of [{ baseUrl: 'http://models.example' }, { baseUrl: `${baseUrl}?key=${key}` }, { headers: [{ name: 'Host', value: tenant }] }]) {
+    await json(`${endpoint}/discover`, { ...provider, ...patch }, 'POST', {}, 400)
+  }
+  assert.equal(calls.length, 0)
+  assert.deepEqual((await json(`${endpoint}/discover`, { ...provider, models: [] })).models, provider.models)
+  await json(`${endpoint}/test`, { ...provider, apiKey: 'invalid' }, 'POST', {}, 502)
+  assert.ok((await json(`${endpoint}/test`, provider)).ok)
+  assert.equal((await json('/api/settings')).model, null)
+  const view = await json(endpoint, provider)
+  const first = view.providers[0]
+  const path = `${endpoint}/${first.id}`
+  assert.equal(view.model, `${first.id}/vendor/chat`)
+  assert.equal(view.models[0].providerName, 'Gateway')
+  assert.deepEqual(first.headerNames, ['x-tenant'])
+  assert.equal((await send('/', undefined, headers)).status, 200)
+  const chat = `/api/sessions/${(await json('/api/sessions', {}, 'POST', {}, 201)).session.id}`
+  async function prompt(expected) {
+    await json(`${chat}/prompt`, { text: 'hello', requestId: crypto.randomUUID() })
+    for (let i = 0; i < 120; i++) {
+      const { view } = await json(chat)
+      if (!view.running && JSON.stringify(view.messages.at(-1)).includes(expected)) {return}
+      await delay(50)
+    }
+    assert.fail(`Expected: ${expected}`)
+  }
+  await prompt('answered by vendor/chat before rotation')
+  const edit = { ...first.config, id: first.id, revision: first.revision, headers: [{ name: 'x-tenant' }] }
+  const count = calls.length
+  await json(`${endpoint}/test`, { ...edit, baseUrl: `${baseUrl}/other` }, 'POST', {}, 400)
+  assert.equal(calls.length, count)
+  const updated = (await json(path, { ...edit, apiKey: replacement, name: 'Updated' }, 'PUT')).providers[0]
+  await json(path, edit, 'PUT', {}, 409)
+  await json(path, undefined, 'DELETE', { 'if-match': `"${first.revision}"` }, 409)
+  await prompt('answered by vendor/chat after rotation')
+  await restart({})
+  const saved = await json('/api/settings/model', { provider: first.id, model: 'other' }, 'PUT')
+  assert.equal(saved.model, `${first.id}/other`)
+  assert.ok((await json(`${endpoint}/test`, { ...edit, revision: updated.revision })).ok)
+  assert.ok(calls.at(-1).rotated)
+  const second = await json(endpoint, { ...provider, name: 'Backup' })
+  assert.equal(second.providers.length, 2)
+  const remaining = await json(path, undefined, 'DELETE', { 'if-match': `"${updated.revision}"` })
+  assert.equal(remaining.providers[0].config.name, 'Backup')
+  const before = calls.length
+  const refusal = await json(`${chat}/prompt`, { text: 'private history' }, 'POST', {}, 409)
+  assert.equal(refusal.error.code, 'model-unavailable')
+  assert.equal((await json(chat)).view.messages.length, 4)
+  assert.equal(calls.length, before)
 })
