@@ -26,6 +26,7 @@ export type Env = {
   GEMINI_API_KEY?: string
   BANGENT_OWNER_EMAIL?: string
   BANGENT_OWNER_PASSWORD?: string
+  BANGENT_SETUP_TOKEN?: string
   BANGENT_NTFY_URL?: string
   BANGENT_NTFY_TOKEN?: string
   BANGENT_MEMORY_SUMMARIES?: string

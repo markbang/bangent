@@ -70,7 +70,7 @@ export function SignOutPage({ state }: { state: SignOutState }) {
 }
 
 /** The quiet page login and setup share: the mark, one title, the fields, one action and the server's error. */
-export function AuthPage({ title, action, testId, onSubmit, ready = true, children }: { title: string; action: string; testId: string; onSubmit: (signal: AbortSignal) => Promise<void>; ready?: boolean; children: ReactNode }) {
+export function AuthPage({ title, action, testId, onSubmit, ready = true, unavailable, children }: { title: string; action: string; testId: string; onSubmit: (signal: AbortSignal) => Promise<void>; ready?: boolean; unavailable?: string; children: ReactNode }) {
   const active = useRef<AbortController | undefined>(undefined)
   useEffect(() => {
     const cancel = () => active.current?.abort()
@@ -106,9 +106,9 @@ export function AuthPage({ title, action, testId, onSubmit, ready = true, childr
         <Button type="submit" variant="fill" style={styles.submit} data-testid={`${testId}-submit`} disabled={!ready || busy} aria-busy={busy}>
           {action}
         </Button>
-        {error === undefined ? null : (
+        {!unavailable && error === undefined ? null : (
           <p role="alert" data-testid={`${testId}-error`} {...props(styles.error)}>
-            {error}
+            {unavailable ?? error}
           </p>
         )}
       </form>
