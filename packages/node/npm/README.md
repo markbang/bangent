@@ -20,6 +20,12 @@ bangent-node start
 
 **主机模式没有沙箱。** 将示例地址换成自己的 Worker，核对地址后输入 `host` 授权。命令以当前账号权限运行，可访问本地文件、凭据和网络。在「设置 → 设备与存储」生成一次性配对码，按隐藏提示粘贴，不要写入命令行参数。`start` 在前台运行。
 
+## Command environment / 命令环境变量
+
+With an updated Worker and Node **0.3.0+**, variables explicitly saved in owner settings follow new host and Docker jobs across **all projects** and device switches. Upgrade older devices before saving variables; they remain usable when none are saved. Trust every eligible device, project and dependency. Commands can read and disclose the values. Exact echoes are masked before output is retained, but transformed output and files are not filtered. Never paste secrets into chat or command arguments.
+
+升级 Worker 并使用 **0.3.0+** 节点后，Owner 在设置中明确保存的变量会应用于**所有项目**的新任务，切换设备后仍生效，主机和 Docker 模式均支持。请先升级旧设备；未设置变量时旧设备仍可用。仅在所有候选设备、项目及依赖都可信时使用。命令能读取并泄露明文。完整回显会在留存输出前被遮盖，但变形后的输出和文件不会被过滤。不要把密钥粘贴到聊天或命令参数中。
+
 ## Upgrade or isolate / 升级或隔离
 
 Stop the node when idle. Run `npm install -g bangent-node@latest`. Existing 0.1 pairings stay in Docker mode. To switch, run `bangent-node mode host`, confirm locally, then `bangent-node start`. For a new isolated pairing, run `bangent-node setup --docker` first, then append `--docker` to the `pair` command above. Keep `~/.bangent-node` private. [Configuration, storage and revocation](https://github.com/markbang/bangent/blob/main/docs/node.md).

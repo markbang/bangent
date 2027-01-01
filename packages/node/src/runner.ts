@@ -1,5 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { validCommandEnvironment } from '../../relay/src/wire'
 import type { Entry, Launch, Operation } from '../../relay/src/wire'
 import { hash, savePrivate } from './config'
 import type { ExecutorMode } from './config'
@@ -9,7 +10,7 @@ import type { Exchange } from './workspace'
 
 export const detach = Symbol('detach')
 
-export type Task = { name: string; root: string; mounts: Array<Mount>; gpu: boolean }
+export type Task = { name: string; root: string; mounts: Array<Mount>; gpu: boolean; environment?: Record<string, string> }
 export interface Executor {
   readonly mode: ExecutorMode
   start(task: Task): Promise<void>
@@ -60,6 +61,8 @@ export class Runner {
       if (!task || task.jobId !== jobId) { throw new Error('Missing receipt') }
       const root = join(this.home, 'projects', hash(task.project))
       if (fresh) {
+        reason = 'sandbox'
+        if (fresh.environment !== undefined && !validCommandEnvironment(fresh.environment)) { throw new Error('Invalid command environment') }
         reason = 'files'
         await mkdir(join(root, 'cache'), { recursive: true })
         await checkout(root, task.files, exchange)
@@ -69,7 +72,7 @@ export class Runner {
         await savePrivate(this.#journal, task)
         await writeFile(join(root, 'job.sh'), fresh.command, { flag: 'wx', mode: 0o600 })
         signal.throwIfAborted()
-        await this.executor.start({ name: task.name, root, mounts, gpu: fresh.gpu })
+        await this.executor.start({ name: task.name, root, mounts, gpu: fresh.gpu, environment: fresh.environment })
       } else {
         // The job is independent of this client. Replay its retained output, never its command.
         await exchange({ type: 'output', text: '', reset: true })

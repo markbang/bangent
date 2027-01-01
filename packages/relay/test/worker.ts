@@ -7,7 +7,17 @@ export { RelayDO }
 interface Env {
   TEST_KEY: string
   RELAY: DurableObjectNamespace<RelayDO>
+  COMPUTER: DurableObjectNamespace<ComputerFixture>
   WORKSPACES: DurableObjectNamespace<WorkspaceFixture>
+}
+
+export class ComputerFixture extends DurableObject<Env> {
+  #environment: Record<string, string> | null = {}
+  set(environment: Record<string, string> | null) { this.#environment = environment }
+  commandEnvironment() {
+    if (this.#environment === null) { throw new Error('Simulated owner storage failure') }
+    return this.#environment
+  }
 }
 
 async function entry(path: string, data: Uint8Array, executable?: boolean): Promise<Entry> {
@@ -92,6 +102,11 @@ export default {
     if (url.pathname.startsWith('/api/')) { return relay.fetch(request) }
     try {
       switch (url.pathname) {
+        case '/environment': {
+          const { variables } = await request.json<{ variables: Record<string, string> | null }>()
+          await env.COMPUTER.getByName('owner').set(variables)
+          return Response.json(true)
+        }
         case '/seed': {
           const { data, cold } = await request.json<{ data: string; cold?: VolumeRequest }>()
           await store.seed(data, cold)

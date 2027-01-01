@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { version } from '../npm/package.json'
 import { NodeClient } from './client'
 import { credentials, defaults, loadConfig, originOf, pair, profile, savePrivate, stateDirectory } from './config'
-import { Docker } from './docker'
-import { Host, supervise } from './host'
+import { Docker, dockerJob } from './docker'
+import { Host, hostJob } from './host'
+import { supervise } from './supervisor'
 import { Runner } from './runner'
 import { Storage } from './storage'
 
@@ -71,7 +72,7 @@ async function main(): Promise<void> {
   const [command, value, flag] = args
   if (!args.length || command === '--help' || command === '-h') { process.stdout.write(`${help}\n`); return }
   if (command === '--version' || command === '-v') { process.stdout.write(`${version}\n`); return }
-  if (command === '--host-job' && args.length === 2) { return supervise(await stateDirectory(), value) }
+  if (command === '--supervise' && args.length === 2) { return supervise(await stateDirectory(), value, { host: hostJob, docker: dockerJob }) }
   const valid = (command === 'pair' && value && (!flag || flag === '--docker' || flag === '--allow-host'))
     || (command === 'mode' && ((value === 'host' && (!flag || flag === '--allow-host')) || (value === 'docker' && !flag)))
     || (command === 'setup' && (!value || value === '--docker') && !flag)
@@ -113,7 +114,7 @@ async function main(): Promise<void> {
     const auth = await Bun.file(path).exists() ? await credentials(home) : undefined
     if (command === 'start' && !auth) { throw new Error('Missing pairing') }
     const mode = value === '--docker' ? 'docker' : auth?.executor ?? 'host'
-    const executor = mode === 'docker' ? new Docker(config) : new Host(home)
+    const executor = mode === 'docker' ? new Docker(config, home) : new Host(home)
     if (executor.mode === 'docker') {
       failure = msg('Docker mode: check docker info and the Linux engine.', 'Docker 模式：请检查 docker info 和 Linux 容器引擎。')
       if (config.image !== defaults.image) {
