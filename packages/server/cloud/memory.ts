@@ -49,14 +49,14 @@ export class CloudMemory {
     return this.index.sql
       .exec<{
         rev: number
-      }>(`SELECT coalesce(max(memories.rowid),0) rev FROM memories JOIN chats ON id=source WHERE project=? AND source!=?`, project, reader)
+      }>(`SELECT coalesce(max(seq),0) rev FROM memories WHERE scope=? AND source!=?`, project, reader)
       .one().rev
   }
   private erase(project: string, source?: string) {
     // An in-flight reply may echo the forgotten context. Only a later turn may populate memory again.
     this.index.sql.exec('INSERT OR IGNORE INTO skip_memory SELECT id FROM chats WHERE project=? AND running=1', project)
     this.index.sql.exec(
-      `DELETE FROM memories WHERE source IN (SELECT id FROM chats WHERE project=?) AND (? IS NULL OR source=?)`,
+      `DELETE FROM memories WHERE scope=? AND (? IS NULL OR source=?)`,
       project,
       source ?? null,
       source ?? null,
@@ -150,7 +150,7 @@ export class CloudMemory {
     // A new reply, share, archive or forget invalidates this exact input, even mid-call.
     if (note?.trim()) {
       sql.exec(
-        'INSERT OR REPLACE INTO memories(source,excerpt,at,note) SELECT source,excerpt,at,? FROM memories WHERE seq=?',
+        'INSERT OR REPLACE INTO memories(scope,source,excerpt,at,note) SELECT scope,source,excerpt,at,? FROM memories WHERE seq=?',
         scrub(note.trim()).slice(0, 600),
         seq,
       )

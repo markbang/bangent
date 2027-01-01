@@ -55,6 +55,10 @@ export class Settings {
     return `${providers}:${this.value('model-revision') ?? ''}`
   }
 
+  get modelRevision() {
+    return this.revision(this.providers.revision)
+  }
+
   async snapshot() {
     const { revision, providers } = await this.providers.snapshot()
     return { revision: this.revision(revision), providers, overrides: this.overrides }
@@ -125,7 +129,7 @@ export class Settings {
     app.put(paths.settingsModelOverrides, async (c) => {
       assertNoQuery(c)
       const { modelOverrides, revision } = await readJson(c, 'Model overrides', 'invalid-settings')
-      if (revision !== undefined && revision !== this.revision(this.providers.revision)) {
+      if (revision !== undefined && revision !== this.modelRevision) {
         throw new ApiError(409, 'invalid-settings', 'Models changed. Reload and try again.')
       }
       this.saveOverrides(parseTunings(modelOverrides, this.models(this.providers.list())))
