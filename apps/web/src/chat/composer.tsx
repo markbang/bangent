@@ -38,7 +38,7 @@ export interface ComposerProps {
   /** Focuses the composer whenever this changes, as soon as it can take input, e.g. after the new-session page is opened from a menu. */
   focusRequest?: number
   onStop: () => void
-  /** Pi is answering: Stop is offered, and a message sent now steers it. */
+  /** While Pi answers, a sendable draft steers it; otherwise the same button stops it. */
   running: boolean
   model: ModelRef | undefined
   thinkingLevel: string | undefined
@@ -374,13 +374,15 @@ export function Composer({
   }
 
   const blank = value.trim() === '' && attachments.length === 0 && references.length === 0 && !edits
+  const canSend = !blank && !sendDisabled
+  const showStop = running && !canSend
   const messageLabel = t('compose.message')
   /** While Pi works, the field says what sending does now, and on a keyboard how to wait for the answer instead. */
   const placeholder = !running ? messageLabel
     : typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches ? t('compose.steerOrWait') : t('compose.steer')
   const thinkingLabel = t('compose.thinkingLevel', { level: thinkingLevel ?? '' })
   const submit = (behavior?: 'followUp') => {
-    if (!blank && !sendDisabled) {onSend(behavior)}
+    if (canSend) {onSend(behavior)}
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -558,8 +560,13 @@ export function Composer({
         </div>
         <div {...props(styles.actions)}>
           {sessionId !== undefined || stats ? <UsagePopover stats={stats} speed={speed} extensions={extensions} /> : null}
-          {running ? <SendButton mode="stop" label={t('compose.stop')} data-testid="stop-button" onClick={onStop} /> : null}
-          <SendButton mode="send" label={t('compose.send')} data-testid="send-button" disabled={blank || sendDisabled} />
+          <SendButton
+            mode={showStop ? 'stop' : 'send'}
+            label={showStop ? t('compose.stop') : t('compose.send')}
+            data-testid={showStop ? 'stop-button' : 'send-button'}
+            onClick={showStop ? onStop : undefined}
+            disabled={!showStop && !canSend}
+          />
         </div>
       </div>
       <ComposerMenu
