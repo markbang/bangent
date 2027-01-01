@@ -2,19 +2,7 @@ import { join } from 'node:path'
 import dockerfile from '../../../deploy/node/Dockerfile' with { type: 'text' }
 import { defaults } from './config'
 import type { Config } from './config'
-import type { Mount } from './storage'
-
-export type Task = {
-  name: string
-  root: string
-  mounts: Array<Mount>
-  gpu: boolean
-}
-export interface Sandbox {
-  start(task: Task): Promise<void>
-  follow(name: string, output: (text: string) => Promise<void>, signal: AbortSignal): Promise<number>
-  discard(name: string): Promise<void>
-}
+import type { Executor, Task } from './runner'
 
 async function docker(...args: Array<string>): Promise<string> {
   const proc = Bun.spawn(['docker', ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
@@ -23,7 +11,8 @@ async function docker(...args: Array<string>): Promise<string> {
   return result.trim()
 }
 
-export class Docker implements Sandbox {
+export class Docker implements Executor {
+  readonly mode = 'docker'
   constructor(private readonly config: Config) {}
 
   async verify(buildDefault = false): Promise<void> {
@@ -47,6 +36,7 @@ export class Docker implements Sandbox {
       '--pids-limit', '512', '--cpus', String(cpus), '--memory', `${memoryMiB}m`,
       '--log-driver', 'local', '--log-opt', 'max-size=16m', '--log-opt', 'max-file=2',
       '--tmpfs', '/tmp:rw,nosuid,nodev,size=512m,mode=1777', '--env', 'HOME=/cache', '--workdir', '/workspace',
+      '--env', 'BANGENT_WORKSPACE=/workspace', '--env', 'BANGENT_MOUNTS=/mnt',
       '--mount', `type=bind,src=${join(task.root, 'workspace')},dst=/workspace`,
       '--mount', `type=bind,src=${join(task.root, 'cache')},dst=/cache`,
       '--mount', `type=bind,src=${join(task.root, 'job.sh')},dst=/run/bangent-job,readonly`,

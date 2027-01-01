@@ -36,7 +36,8 @@ Each record says why bangent is built the way it is, as of its date. How the sys
 | [0033](0033-the-first-screen-is-one-small-page.md) | The first screen is one small page, read while the page signs in | |
 | [0034](0034-android-pages-the-same-window.md) | Android pages the same one window | |
 | [0035](0035-deleting-a-session-can-be-undone.md) | Deleting a session can be undone | |
-| [0036](0036-personal-computer.md) | One owner's Cloudflare computer with replaceable compute nodes | |
+| [0036](0036-personal-computer.md) | One owner's Cloudflare computer with replaceable compute nodes | 0037 |
+| [0037](0037-node-execution-mode.md) | A node's execution mode is authorized on the device | |
 
 An amended record keeps its text; its `Status` line names what changed and where.
 

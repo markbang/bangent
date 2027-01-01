@@ -2,7 +2,7 @@
 
 [简体中文](cloudflare.zh-CN.md) · [Architecture](architecture.md) · [Pi runtime](runtime.md) · [Node installation](node.md)
 
-One owner per deployment. Cloudflare stores your chats and projects and connects your devices. No Bangent account, public relay, always-on host or inbound device port. Chat, search and edit cloud files without a node. **Commands** require an available Docker node. Your existing Compose instance stays separate.
+One owner per deployment. Cloudflare stores your chats and projects and connects your devices. No Bangent account, public relay, always-on host or inbound device port. Chat, search and edit cloud files without a node. **Commands** require a paired device. Authorize native commands on the device or opt into Docker isolation. Your existing Compose instance stays separate.
 
 ## First deployment
 
@@ -52,7 +52,7 @@ With multiple accounts, set the same `CLOUDFLARE_ACCOUNT_ID` before creating the
 - Pi and clients read the same committed manifest by project ID. A single renewable write lease fences each project. Nodes publish incremental file changes, deletions and executable flags at command completion, including nonzero exits. Mounts and volumes are not part of that commit. The last 20 revision summaries are not snapshots; use backups to recover content.
 - Computer FS holds content up to 256 KiB by default. R2 holds larger files and attachments. Limit: 16 MiB per workspace file or archived chat record; 10 MiB per attachment upload. Model input accepts up to 20 attachments totaling 8,000,000 bytes. Cloud grep matches literal text in files up to 256 KiB with at most 100 hits. Use a node for larger searches. See [node limits](node.md) for caches, `.git`, links and paths.
 - In project settings, move a file to an online contributed volume, to S3 or back to cloud storage. The destination is read back and verified by SHA-256 before switching. Identical content in the project shares a location; changed content defaults to cloud. A move is not a backup. Data stored only on an offline volume cannot be fetched from the cloud and may block checkout elsewhere. **Recall and back up files before revoking a device, renaming a volume or changing S3.** Devices contribute explicit quotas, not automatic access to other projects. Online and total quotas are not physical free space.
-- Existing directories are mounted read-only. Private volumes are isolated per project and can live on a NAS mounted on the host. Back up `/mnt` data, directories and node state independently; they and Docker caches are not in a project archive. GPU, networking and directory access are off by default.
+- Host commands have the local account’s access to files, credentials and networks. Selected directories refer to live data. Docker mounts them read-only and disables networking by default. Private volumes are per project and can live on a NAS mounted on the host. Back up directories, volumes, node state and caches independently; they are not in a project archive.
 
 ## Optional connections and costs
 
@@ -101,4 +101,4 @@ This moves the active conversation branch, drafts, completed attachments, usage,
 
 ## Upgrade and troubleshooting
 
-Back up, pause jobs and keep the previous commit and Worker version. With the same account, names and bindings, rerun `bun install --frozen-lockfile`, `bun run cloud:test` and `bun run cloud:deploy`. Do not reset migration tags, recreate the bucket or rename DO classes. Reinstall matching node versions without removing their state directories. Worker rollback does not rewind data; restore an archive in a separate instance for incompatible data changes. For 503 check owner secrets; for login conflicts reload and sign in; for missing nodes check outbound WSS, Docker, mount selection and quota. Offline nodes do not prevent ordinary chat.
+Back up, pause jobs and keep the previous commit and Worker version. With the same account, names and bindings, rerun `bun install --frozen-lockfile`, `bun run cloud:test` and `bun run cloud:deploy`. Do not reset migration tags, recreate the bucket or rename DO classes. Reinstall matching node versions without removing their state directories. Worker rollback does not rewind data; restore an archive in a separate instance for incompatible data changes. For 503 check owner secrets; for login conflicts reload and sign in; for missing nodes check outbound WSS, `bangent-node check`, mount selection and quota. Offline nodes do not prevent ordinary chat.

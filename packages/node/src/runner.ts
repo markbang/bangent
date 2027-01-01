@@ -2,14 +2,22 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Entry, Launch, Operation } from '../../relay/src/wire'
 import { hash, savePrivate } from './config'
-import type { Sandbox } from './docker'
-import type { Storage } from './storage'
+import type { ExecutorMode } from './config'
+import type { Mount, Storage } from './storage'
 import { checkout, publish } from './workspace'
 import type { Exchange } from './workspace'
 
 export const detach = Symbol('detach')
 
-type Journal = { name: string; jobId: string; project: string; storage: Array<string>; files: Array<Entry> }
+export type Task = { name: string; root: string; mounts: Array<Mount>; gpu: boolean }
+export interface Executor {
+  readonly mode: ExecutorMode
+  start(task: Task): Promise<void>
+  follow(name: string, output: (text: string) => Promise<void>, signal: AbortSignal): Promise<number>
+  discard(name: string): Promise<void>
+}
+
+type Journal = { name: string; executor?: ExecutorMode; jobId: string; project: string; storage: Array<string>; files: Array<Entry> }
 type Reason = Extract<Operation, { type: 'fail' }>['reason']
 function isJournal(value: unknown): value is Journal {
   return !!value && typeof value === 'object' && 'name' in value && typeof value.name === 'string'
@@ -20,20 +28,20 @@ function isJournal(value: unknown): value is Journal {
 
 export class Runner {
   readonly #journal: string
-  constructor(private readonly home: string, private readonly sandbox: Sandbox, readonly storage: Storage) {
+  constructor(private readonly home: string, private readonly executor: Executor, readonly storage: Storage) {
     this.#journal = join(home, 'active.json')
   }
 
   async #previous(): Promise<Journal | undefined> {
     if (!await Bun.file(this.#journal).exists()) { return }
     const value: unknown = JSON.parse(await readFile(this.#journal, 'utf8'))
-    if (!isJournal(value)) { throw new Error('Invalid active job receipt') }
+    if (!isJournal(value) || (value.executor ?? 'docker') !== this.executor.mode) { throw new Error('Invalid active job receipt') }
     return value
   }
   async clean(): Promise<void> {
     const prior = await this.#previous()
     if (prior) {
-      await this.sandbox.discard(prior.name)
+      await this.executor.discard(prior.name)
       await rm(join(this.home, 'projects', hash(prior.project), 'job.sh'), { force: true })
       await rm(this.#journal, { force: true })
     }
@@ -47,7 +55,7 @@ export class Runner {
       if (signal.aborted) { throw new Error('Stopped') }
       const fresh = previous?.jobId === jobId ? undefined : launch
       const task = fresh ? {
-        name: `bangent-${crypto.randomUUID()}`, jobId, project: fresh.project, files: fresh.files, storage: fresh.storage,
+        name: `bangent-${crypto.randomUUID()}`, executor: this.executor.mode, jobId, project: fresh.project, files: fresh.files, storage: fresh.storage,
       } : previous
       if (!task || task.jobId !== jobId) { throw new Error('Missing receipt') }
       const root = join(this.home, 'projects', hash(task.project))
@@ -61,12 +69,12 @@ export class Runner {
         await savePrivate(this.#journal, task)
         await writeFile(join(root, 'job.sh'), fresh.command, { flag: 'wx', mode: 0o600 })
         signal.throwIfAborted()
-        await this.sandbox.start({ name: task.name, root, mounts, gpu: fresh.gpu })
+        await this.executor.start({ name: task.name, root, mounts, gpu: fresh.gpu })
       } else {
-        // Re-read the independent container log from the beginning; never replay the command.
+        // The job is independent of this client. Replay its retained output, never its command.
         await exchange({ type: 'output', text: '', reset: true })
       }
-      const exitCode = await this.sandbox.follow(task.name, async (text) => { await exchange({ type: 'output', text }) }, signal)
+      const exitCode = await this.executor.follow(task.name, async (text) => { await exchange({ type: 'output', text }) }, signal)
       await this.clean()
       signal.throwIfAborted()
       reason = 'files'

@@ -1,8 +1,8 @@
 export const chunkSize = 1024 * 1024
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
 export type Storage = { id: string; kind: 'volume'; quotaBytes: number; readOnly: false }
-  | { id: string; kind: 'directory'; readOnly: true }
-export type Profile = { name: string; platform: string; arch: string; gpu: boolean; storage: Array<Storage> }
+  | { id: string; kind: 'directory'; readOnly: boolean }
+export type Profile = { name: string; platform: string; arch: string; executor?: 'host' | 'docker'; gpu: boolean; storage: Array<Storage> }
 export type Selection = { nodeId: string | null; gpu: boolean; storage: Array<string> }
 export type RunInput = { project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
 export type Job = {

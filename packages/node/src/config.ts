@@ -4,7 +4,8 @@ import { isAbsolute, join, resolve, sep } from 'node:path'
 import { storageId } from '../../relay/src/wire'
 import type { Profile, Storage } from '../../relay/src/wire'
 
-export type Credentials = { origin: string; token: string; nodeId: string }
+export type ExecutorMode = 'host' | 'docker'
+export type Credentials = { origin: string; token: string; nodeId: string; executor: ExecutorMode }
 export type Share = { id: string; path: string } & ({ kind: 'volume'; quotaBytes: number } | { kind: 'directory' })
 export type Config = {
   name: string
@@ -66,7 +67,7 @@ function isPair(value: unknown): value is Pick<Credentials, 'nodeId' | 'token'> 
     && 'token' in value && typeof value.token === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(value.token)
 }
 
-export async function pair(home: string, origin: string, code: string): Promise<void> {
+export async function pair(home: string, origin: string, code: string, executor: ExecutorMode = 'docker'): Promise<void> {
   const path = join(home, 'credentials.json')
   if (await Bun.file(path).exists()) { throw new Error('Already paired. Revoke the old node and remove credentials.json first.') }
   const base = originOf(origin)
@@ -77,7 +78,7 @@ export async function pair(home: string, origin: string, code: string): Promise<
   if (!response.ok) { throw new Error('Pairing failed. Check the Worker origin and issue a new code.') }
   const body: unknown = await response.json()
   if (!isPair(body)) { throw new Error('Invalid pairing response.') }
-  await savePrivate(path, { origin: base, nodeId: body.nodeId, token: body.token })
+  await savePrivate(path, { origin: base, nodeId: body.nodeId, token: body.token, executor })
 }
 
 export async function credentials(home: string): Promise<Credentials> {
@@ -90,7 +91,10 @@ export async function credentials(home: string): Promise<Credentials> {
   if (!isPair(value) || !('origin' in value) || typeof value.origin !== 'string' || value.origin !== originOf(value.origin)) {
     throw new Error('Invalid credentials. Pair again.')
   }
-  return { nodeId: value.nodeId, token: value.token, origin: value.origin }
+  // A 0.1 pairing authorized containers only. Never infer host consent from config.json.
+  const executor = 'executor' in value ? value.executor : 'docker'
+  if (executor !== 'docker' && executor !== 'host') { throw new Error('Invalid execution mode') }
+  return { nodeId: value.nodeId, token: value.token, origin: value.origin, executor }
 }
 
 function within(parent: string, path: string): boolean { return parent === path || path.startsWith(parent + sep) }
@@ -135,9 +139,9 @@ export async function loadConfig(home: string): Promise<Config> {
   return config
 }
 
-export function profile(config: Config): Profile {
+export function profile(config: Config, executor: ExecutorMode = 'docker'): Profile {
   const storage = config.storage.map((s): Storage => s.kind === 'volume'
     ? { id: s.id, kind: 'volume', quotaBytes: s.quotaBytes, readOnly: false }
     : { id: s.id, kind: 'directory', readOnly: true })
-  return { name: config.name, platform: process.platform, arch: process.arch, gpu: !!config.gpu, storage }
+  return { name: config.name, platform: process.platform, arch: process.arch, executor, gpu: !!config.gpu, storage }
 }

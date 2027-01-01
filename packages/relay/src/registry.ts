@@ -16,21 +16,22 @@ export function id(value: string): boolean {
 }
 
 export function parseProfile(input: Profile): Profile {
-  const { name, platform, arch, gpu, storage } = input
-  if (!id(name) || !id(platform) || !id(arch) || typeof gpu !== 'boolean'
+  const { name, platform, arch, executor = 'docker', gpu, storage } = input
+  if (!id(name) || !id(platform) || !id(arch) || (executor !== 'host' && executor !== 'docker') || typeof gpu !== 'boolean'
     || !Array.isArray(storage) || storage.length > 16 || new Set(storage.map((store) => store.id)).size !== storage.length) {
     throw new Error('Invalid node profile')
   }
   const stores = storage.map((store): Storage => {
     if (storageId(store.id)) {
-      if (store.kind === 'directory' && store.readOnly === true) { return { id: store.id, kind: 'directory', readOnly: true } }
+      // Older relays require the directory flag. Only Docker enforces a read-only mount.
+      if (store.kind === 'directory' && store.readOnly === true) { return { id: store.id, kind: 'directory', readOnly: executor === 'docker' } }
       if (store.kind === 'volume' && Number.isSafeInteger(store.quotaBytes) && store.quotaBytes > 0) {
         return { id: store.id, kind: 'volume', quotaBytes: store.quotaBytes, readOnly: false }
       }
     }
     throw new Error('Invalid storage')
   })
-  return { name, platform, arch, gpu, storage: stores }
+  return { name, platform, arch, executor, gpu, storage: stores }
 }
 
 export function compatible(device: Device, selection: Selection): boolean {

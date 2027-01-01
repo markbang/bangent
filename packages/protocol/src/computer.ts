@@ -5,12 +5,13 @@ export type Device = {
   name: string
   platform: string
   arch: string
+  executor?: 'host' | 'docker'
   gpu: boolean
   online: boolean
   busy: boolean
   lastSeen: number
   storage: Array<
-    { id: string; kind: 'directory'; readOnly: true } | { id: string; kind: 'volume'; quotaBytes: number; readOnly: false }
+    { id: string; kind: 'directory'; readOnly: boolean } | { id: string; kind: 'volume'; quotaBytes: number; readOnly: false }
   >
 }
 export type DeviceChoice = { nodeId: string | null; gpu: boolean; storage: Array<string> }

@@ -40,7 +40,7 @@ function isMessage(value: unknown): value is MachineMessage {
 const reasons = {
   files: 'Workspace sync failed. Check file limits, permissions and unsupported links.',
   storage: 'Storage unavailable or over quota. Check the node exports.',
-  sandbox: 'Docker job failed. Check Docker, the image and the configured resources.',
+  sandbox: 'Execution failed. Check the paired device, its execution mode and available resources.',
   lost: 'Job no longer on node. Check its effects before retrying.',
   stopped: 'Stopped',
 }

@@ -1,7 +1,7 @@
 {
   "name": "bangent-node",
-  "version": "0.1.0",
-  "description": "Connect your own Docker host to a self-hosted Bangent Worker.",
+  "version": "0.2.0",
+  "description": "Run jobs from your own Bangent Worker on this device, natively or in Docker.",
   "license": "MIT",
   "repository": {
     "type": "git",
