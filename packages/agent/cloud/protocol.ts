@@ -121,8 +121,10 @@ export function page(request: Request, view: SessionView, epoch: string, op: str
   const outer = folded && foldedPage({ view, epoch, traceEpoch, readPage }, direction, boundary)
   if (direction === 'after') {
     const result = summary ? summaryPageAfter(messages, boundary, notice) : outer || undefined
-    const end = result?.end ?? pageEnd(messages, boundary, undefined, compact)
-    return { messages: result?.messages ?? readPage(view, boundary, end), after: end < messages.length ? `${epoch}:${end}` : null, ...(outer && { start: outer.start }) }
+    const limit = result ? messages.length : Number(query.get('end') ?? messages.length)
+    if (!Number.isSafeInteger(limit) || limit < boundary || limit > messages.length) {throw stale()}
+    const end = result?.end ?? pageEnd(messages, boundary, undefined, compact, limit)
+    return { messages: result?.messages ?? readPage(view, boundary, end), after: end < limit ? `${epoch}:${end}` : null, ...(outer && { start: outer.start }) }
   }
   const result = summary ? summaryPage(messages, boundary, notice) : outer || undefined
   const start = result?.start ?? (op ? pageStart(messages, boundary, undefined, compact) : snapshotStart(messages, compact))
