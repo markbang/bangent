@@ -50,6 +50,21 @@ Playwright runs with a stub model in a temporary project directory on every pull
 - State the blast radius and how to roll back.
 - Attach evidence: commands run, key output, and screenshots for visual changes.
 
+## Bangent Node releases / npm 发布
+
+[Publish bangent-node](https://github.com/markbang/bangent/actions/workflows/npm.yml) uses [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/). In [package settings](https://www.npmjs.com/package/bangent-node/access), bind **GitHub Actions** once: owner `markbang`, repository `bangent`, workflow filename `npm.yml`, environment `npm`. Allow **npm publish**; separate dist-tag access and npm secrets are unnecessary. Restrict that GitHub environment to the `main` branch.
+
+在 [npm 包设置](https://www.npmjs.com/package/bangent-node/access) 中一次性绑定 **GitHub Actions**：用户 `markbang`、仓库 `bangent`、工作流文件名 `npm.yml`、环境 `npm`。允许 **npm publish**，无需授权单独管理 dist-tag，也不需要配置 npm 密钥。GitHub 的 `npm` 环境只允许 `main` 分支部署。
+
+Bump `packages/node/npm/package.json` in a PR. Wait for the `main` push CI to pass. Run the workflow on `main` with that exact version. It verifies the tarball tested by CI on the same commit; only `publish=true` allows the separate OIDC job to publish it with provenance. No Git tag or rebuild. After an ambiguous result, check the public registry before any retry.
+
+通过 PR 更新 `packages/node/npm/package.json`，等 `main` 的推送 CI 全绿后，在 `main` 上填入相同的版本号运行工作流。默认只演练；只有指定 `publish=true`，独立发布任务才会用 OIDC 发布同一提交已测试的包并附带来源证明。不打 Git 标签、不重新构建。若结果不明，先查 npm 公开状态，不要盲目重试。
+
+```sh
+gh workflow run npm.yml --ref main -f version="$version"                    # Dry run / 演练
+gh workflow run npm.yml --ref main -f version="$version" -f publish=true    # Publish / 正式发布
+```
+
 ## Container releases / 镜像发布
 
 [CI](.github/workflows/ci.yml) runs `image-check` without pushing on `main` and PRs touching container inputs. Require green PR and `main` checks, independent approval of the version and full commit, and an unused version (no tag, image or release, including drafts). Push **one lightweight `vX.Y.Z` tag** on that commit. Only that natural run may push the three version tags. Never write GHCR `latest`, rerun, complete a partial set or reuse an aborted tag. `unknown blob` is client output, not a diagnosed cause.

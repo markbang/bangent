@@ -1,0 +1,88 @@
+name: Publish bangent-node
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Expected package version (X.Y.Z) / 要发布的版本号'
+        required: true
+        type: string
+      publish:
+        description: 'Publish to npm (unchecked = dry run) / 发布到 npm（不勾选则仅演练）'
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+
+concurrency: bangent-node-npm
+
+jobs:
+  verify:
+    if: github.repository == 'markbang/bangent' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.ci.outputs.run }}
+      checksum: ${{ steps.verify.outputs.checksum }}
+    steps:
+      - &node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Require green main CI for this exact commit
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0] | select(.conclusion == "success") | .id')
+          if [[ -z "$id" ]]; then
+            echo "::error::Wait for CI on main at $GITHUB_SHA to pass before releasing."
+            exit 1
+          fi
+          echo "run=$id" >> "$GITHUB_OUTPUT"
+          gh run download "$id" -R "$GITHUB_REPOSITORY" -n bangent-node
+      - name: Verify package identity and rehearse publishing without credentials
+        id: verify
+        env:
+          RUN: ${{ steps.ci.outputs.run }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          file="bangent-node-$VERSION.tgz"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! -f "$file" ]]; then
+            echo '::error::Enter the exact X.Y.Z from packages/node/npm/package.json on main.'
+            exit 1
+          fi
+          if ! tar -xOzf "$file" package/package.json | jq -e --arg v "$VERSION" '
+            .name == "bangent-node" and .version == $v and .repository.url == "git+https://github.com/markbang/bangent.git"' > /dev/null; then
+            echo '::error::The CI tarball does not match the expected package, version and repository.'
+            exit 1
+          fi
+          npm publish "./$file" --dry-run --ignore-scripts --access public --registry=https://registry.npmjs.org/
+          checksum=$(sha512sum "$file")
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+          echo "[Tested tarball]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN) · SHA-512: \`$checksum\`" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: verify
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    environment: npm
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - *node
+      - name: Retrieve the same tarball without checking out or building code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.verify.outputs.run }}
+          CHECKSUM: ${{ needs.verify.outputs.checksum }}
+        run: |
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n bangent-node
+          printf '%s\n' "$CHECKSUM" | sha512sum --check --strict
+      - name: Publish with npm Trusted Publishing
+        env:
+          VERSION: ${{ inputs.version }}
+        run: npm publish "./bangent-node-$VERSION.tgz" --ignore-scripts --access public --provenance --registry=https://registry.npmjs.org/
