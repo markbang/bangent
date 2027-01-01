@@ -1,7 +1,7 @@
 # 0036 — One owner's Cloudflare computer with replaceable compute nodes
 
 Date: 2026-12-31
-Status: accepted for the Cloudflare installation. The Compose decisions remain in force for single-host deployments.
+Status: accepted for the Cloudflare installation. [0037](0037-node-execution-mode.md) makes the node container optional. The Compose decisions remain in force for single-host deployments.
 
 ## Context
 

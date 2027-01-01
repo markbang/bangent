@@ -85,7 +85,9 @@ function PairCode({ pairing, close }: { pairing: Pairing; close: () => void }) {
   return (
     <div {...props(styles.stack)}>
       <p {...props(styles.note)}>{t('computer.pairHelp')}</p>
+      <code {...props(page.mono, styles.code)}>npm install -g bangent-node</code>
       <code {...props(page.mono, styles.code)}>bangent-node pair {window.location.origin}</code>
+      <p {...props(styles.note)}>{t('computer.pairCode')}</p>
       <code {...props(page.mono, styles.code)}>{pairing.code}</code>
       <span {...props(styles.note)}>
         {t('computer.expires', { time: new Date(pairing.expiresAt).toLocaleTimeString(locale) })}
@@ -99,6 +101,7 @@ function PairCode({ pairing, close }: { pairing: Pairing; close: () => void }) {
           {t('common.close')}
         </Button>
       </div>
+      <code {...props(page.mono, styles.code)}>bangent-node start</code>
     </div>
   )
 }
@@ -201,6 +204,7 @@ export function ComputerSettings() {
                 <p {...props(styles.note)}>
                   {[
                     t(!node.online ? 'computer.offline' : node.busy ? 'computer.busy' : 'computer.online'),
+                    node.executor === 'host' ? t('computer.host') : node.executor && 'Docker',
                     node.platform,
                     node.arch,
                     node.gpu && 'GPU',
@@ -338,6 +342,9 @@ function ProjectSettings({
             options={[t('computer.auto'), ...nodes.map(label)]}
             onChange={(value) => update({ nodeId: nodes.find((n) => label(n) === value)?.id ?? null, storage: [], gpu: false })}
           />
+          {(selected ? selected.executor === 'host' : nodes.some((n) => n.executor === 'host')) && (
+            <p {...props(styles.note)}>{t('computer.hostAccess')}</p>
+          )}
           <CheckItem
             label={t('computer.gpu')}
             checked={selection.gpu}
@@ -351,8 +358,8 @@ function ProjectSettings({
               lineThrough={false}
               disabled={busy}
               label={t('computer.mount', {
-                path: `/mnt/${store.id}`,
-                mode: t(store.readOnly ? 'computer.read' : 'computer.write'),
+                path: `${selected.executor === 'host' ? '$BANGENT_MOUNTS' : '/mnt'}/${store.id}`,
+                mode: t(store.readOnly ? 'computer.read' : store.kind === 'directory' ? 'computer.live' : 'computer.write'),
               })}
               checked={selection.storage.includes(store.id)}
               onChange={(on) =>

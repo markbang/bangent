@@ -21,4 +21,4 @@ _Avoid_: chat, 会话
 **Volume · 存储卷**: Dedicated storage a node contributes under a quota. / 节点按配额提供的专用存储空间。
 _Avoid_: existing directory, 已有目录
 
-**Directory mount · 目录挂载**: Read-only access to an existing device directory; removing access does not delete its contents. / 对设备已有目录的只读访问；取消访问不会删除原文件。
+**Directory mount · 目录挂载**: A reference to an existing device directory. Removing the reference does not delete the original files. / 对设备已有目录的引用；取消挂载不会删除原文件。

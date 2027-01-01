@@ -1,26 +1,27 @@
 # bangent-node
 
-Run Docker jobs on your own machine from a [self-hosted Bangent Worker](https://github.com/markbang/bangent/blob/main/docs/cloudflare.md). The node connects outbound. No public port, separate Bun installation or checkout is required.
+Connect a device to your [own Bangent Worker](https://github.com/markbang/bangent/blob/main/docs/cloudflare.md). Use the tools installed on the host. No Docker, public port, checkout or separate Bun installation is required.
 
-使用自己的设备为[自托管的 Bangent Worker](https://github.com/markbang/bangent/blob/main/docs/cloudflare.zh-CN.md) 执行 Docker 任务。节点主动连接，无需开放端口、单独安装 Bun 或克隆仓库。
+将设备连接到[自己的 Bangent Worker](https://github.com/markbang/bangent/blob/main/docs/cloudflare.zh-CN.md)，直接使用本机工具。无需 Docker、开放端口、克隆仓库或单独安装 Bun。
 
 ## Install / 安装
 
-- Linux, macOS or WSL2 (x64 / arm64). On Windows run everything inside WSL2.
-- Node.js 22.19+ (22.x) or 24+ with npm; Docker 26+ running Linux containers. Run as a non-root user who can run `docker info` without `sudo`.
-- 使用 Linux、macOS 或 WSL2（x64 / arm64），Windows 下请在 WSL2 内操作。需要 Node.js 22.19+（22.x）或 24+、npm 和运行 Linux 容器的 Docker 26+。请用非 root 账号，确认无需 `sudo` 即可运行 `docker info`。
+Use a non-root account on Linux, macOS or WSL2 (x64 / arm64) with `/bin/bash`, Node.js 22.19+ (22.x) or 24+ and npm. On Windows run everything inside WSL2.
+
+请在 Linux、macOS 或 WSL2（x64 / arm64）中使用非 root 账号，准备 `/bin/bash`、Node.js 22.19+（22.x）或 24+ 和 npm。Windows 下请全程在 WSL2 内操作。
 
 ```sh
 npm install -g bangent-node
-bangent-node setup
 bangent-node pair https://your-worker.example.com
 bangent-node start
 ```
 
-`setup` builds the local sandbox image. Replace the example origin with your **own trusted Worker**. In **Settings → Devices and storage**, generate a one-time code and paste it at the hidden prompt, never on the command line. `start` runs in the foreground. Docker access is privileged; pair only with a Worker you trust to run jobs on this device.
+**Host mode is not a sandbox.** Check the Worker address before typing `host`. Commands run with your account’s access to local files, credentials and networks. Paste the single-use code from **Settings → Devices and storage** at the hidden prompt, never in arguments. `start` runs in the foreground.
 
-`setup` 构建本地沙箱镜像。将示例地址换成**你自己信任的 Worker**，在「设置 → 设备与存储」生成一次性配对码，按隐藏提示粘贴，不要写入命令行。`start` 在前台运行。Docker 权限很高，只配对你信任、可以在此设备上运行任务的 Worker。
+**主机模式没有沙箱。** 将示例地址换成自己的 Worker，核对地址后输入 `host` 授权。命令以当前账号权限运行，可访问本地文件、凭据和网络。在「设置 → 设备与存储」生成一次性配对码，按隐藏提示粘贴，不要写入命令行参数。`start` 在前台运行。
 
-Run `bangent-node check` to verify configuration and image. To upgrade, stop the node, run `npm install -g bangent-node@latest`, then `bangent-node setup` and `bangent-node start`. Keep `~/.bangent-node` private. [Configuration, storage and revocation](https://github.com/markbang/bangent/blob/main/docs/node.md).
+## Upgrade or isolate / 升级或隔离
 
-运行 `bangent-node check` 检查配置和镜像。升级时先停止节点，执行 `npm install -g bangent-node@latest`，再运行 `bangent-node setup` 和 `bangent-node start`。请妥善保管 `~/.bangent-node`。[配置、存储和撤销指南](https://github.com/markbang/bangent/blob/main/docs/node.zh-CN.md)。
+Stop the node when idle. Run `npm install -g bangent-node@latest`. Existing 0.1 pairings stay in Docker mode. To switch, run `bangent-node mode host`, confirm locally, then `bangent-node start`. For a new isolated pairing, run `bangent-node setup --docker` first, then append `--docker` to the `pair` command above. Keep `~/.bangent-node` private. [Configuration, storage and revocation](https://github.com/markbang/bangent/blob/main/docs/node.md).
+
+等任务结束后停止节点，执行 `npm install -g bangent-node@latest`。0.1 的旧配对继续使用 Docker；如需切换，运行 `bangent-node mode host` 并在设备上确认，再运行 `bangent-node start`。新配对如需隔离，先运行 `bangent-node setup --docker`，再在上面的 `pair` 命令后加 `--docker`。请妥善保管 `~/.bangent-node`。[配置、存储和撤销指南](https://github.com/markbang/bangent/blob/main/docs/node.zh-CN.md)。

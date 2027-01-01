@@ -11,12 +11,12 @@ Web / Android → Worker → ComputerDO (owner, index, preferences, recall)
                                 ↕
                         RuntimeDO per chat (Pi Durable)
                           │                     │
-                 WorkspaceDO per project     RelayDO ← outbound WSS ← Node → Docker
+                 WorkspaceDO per project     RelayDO ← outbound WSS ← Node → Host / Docker
                           │                     │                       │
                    Computer FS / R2 / S3        └──── device volumes ─────┘
 ```
 
-A project ID is independent of a host path. The viewer and Pi use the same committed manifest. Nodes cache a checkout, hold one renewable write lease per project and publish checked changes at job completion. One connected node can provide storage to a project running on another. There is no central service, and the relay never owns chat history. [Decision 0036](decisions/0036-personal-computer.md) · [Deploy and migrate](cloudflare.md) · [Node](node.md) · [Terms](../GLOSSARY.md).
+A project ID is independent of a host path. The viewer and Pi use the same committed manifest. Nodes cache a checkout, hold one renewable write lease per project and publish checked changes at job completion. One connected node can provide storage to a project running on another. There is no central service, and the relay never owns chat history. [Decision 0036](decisions/0036-personal-computer.md) · [Local authorization](decisions/0037-node-execution-mode.md) · [Deploy and migrate](cloudflare.md) · [Node](node.md) · [Terms](../GLOSSARY.md).
 
 The rest of this page describes the separate, single-host installation.
 

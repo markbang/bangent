@@ -10,12 +10,13 @@ import { checkStorage, credentials, defaults, hash, originOf, pair, profile } fr
 import type { Config } from '../src/config'
 import type { VolumeRequest } from '../../relay/src/wire'
 import { Docker } from '../src/docker'
-import type { Sandbox, Task } from '../src/docker'
+import type { Executor, Task } from '../src/runner'
 import { Runner } from '../src/runner'
 import { Storage } from '../src/storage'
 
 // Only Docker is replaced: the same named task survives a dropped socket or a restarted client.
-class Containers implements Sandbox {
+class Containers implements Executor {
+  readonly mode = 'docker'
   readonly starts: Array<Task> = []
   readonly removed: Array<string> = []
   readonly logs = new Map<string, Array<string>>()
@@ -319,6 +320,94 @@ test('cold files stream through a busy device without being mounted; directory, 
   expect(await env.json('/stats')).toMatchObject({ reads: 1, stages: 0 })
 }, 25_000)
 
+function cliCommand() {
+  const cli = Bun.env.BANGENT_TEST_NODE_CLI
+  return cli ? [cli] : [process.execPath, join(import.meta.dir, '../src/cli.ts')]
+}
+
+test.skipIf(process.getuid?.() === 0)('CLI and real host: local consent, direct paths, reconnect, sync and process-group stop without Docker', async () => {
+  await using env = await fixture()
+  const home = join(env.root, 'node state')
+  const data = join(env.root, 'existing project')
+  const tools = join(env.root, 'tools')
+  for (const path of [home, data, tools]) { await mkdir(path) }
+  await writeFile(join(data, 'existing'), 'local')
+  await writeFile(join(tools, 'docker'), '#!/bin/bash\ntouch "$BANGENT_NODE_HOME/docker-called"; exit 1\n', { mode: 0o755 })
+  await writeFile(join(tools, 'custom-tool'), '#!/bin/bash\nprintf "from-host"\n', { mode: 0o755 })
+  const config = { ...defaults, roots: [data], storage: [{ id: 'repo', kind: 'directory', path: data }] } satisfies Config
+  await writeFile(join(home, 'config.json'), JSON.stringify(config))
+  const command = cliCommand()
+  const options = { env: { ...Bun.env, PATH: `${tools}:${Bun.env.PATH}`, BANGENT_NODE_HOME: home, TEST_NOT_FOR_JOBS: 'private' } }
+  const code = await env.issue()
+  const run = async (...args: Array<string>) => {
+    const process = Bun.spawn([...command, ...args], {
+      ...options, stdin: new TextEncoder().encode(code + '\n'), stdout: 'pipe', stderr: 'pipe',
+    })
+    const [exit, out, err] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()])
+    expect(out + err).not.toContain(code)
+    return exit
+  }
+  expect(await run('check')).toBe(0)
+  expect(await run('pair', env.origin)).toBe(1)
+  expect(await Bun.file(join(home, 'credentials.json')).exists()).toBe(false)
+  expect(await run('pair', env.origin, '--allow-host')).toBe(0)
+  const { nodeId, token, origin, executor } = await credentials(home)
+  expect(executor).toBe('host')
+  // An upgrade from 0.1 must keep its original trust boundary until the local owner opts in.
+  await writeFile(join(home, 'credentials.json'), JSON.stringify({ nodeId, token, origin }))
+  expect((await credentials(home)).executor).toBe('docker')
+  expect(await run('mode', 'host')).toBe(1)
+  expect((await credentials(home)).executor).toBe('docker')
+  expect(await run('mode', 'host', '--allow-host')).toBe(0)
+  expect(await run('check')).toBe(0)
+  const start = () => Bun.spawn([...command, 'start'], { ...options, stdout: 'ignore' })
+  let proc = start()
+  try {
+    await eventually(async () => (await env.api('/api/nodes/selection', { nodeId, storage: ['repo'] })).ok)
+    expect(await env.json('/api/nodes')).toMatchObject({
+      nodes: [{ executor: 'host', online: true, storage: [{ id: 'repo', readOnly: false }] }],
+    })
+    await env.json('/seed', { data: 'cloud' })
+    const script = `set -eu
+      test "$PWD" = "$BANGENT_WORKSPACE"
+      test -z "\${TEST_NOT_FOR_JOBS:-}"
+      test "$(cat seed)" = cloud
+      test "$(cat "$BANGENT_MOUNTS/repo/existing")" = local
+      custom-tool >> "$BANGENT_MOUNTS/repo/live"
+      echo once >> result
+      echo running
+      while ! test -f "$BANGENT_MOUNTS/repo/go"; do sleep .1; done
+      echo 完成 >&2`
+    const job = { ...input('native'), command: script }
+    await env.json('/start', job)
+    await eventually(async () => JSON.stringify(await env.json('/api/nodes/jobs/native')).includes(String.raw`running\n`))
+    proc.kill('SIGKILL')
+    await proc.exited
+    expect(await run('mode', 'docker')).toBe(1)
+    await writeFile(join(data, 'go'), 'go')
+    proc = start()
+    expect(await env.completed('native')).toMatchObject({ output: 'running\n完成\n', exitCode: 0 })
+    expect(await env.json('/stats')).toMatchObject({ stages: 1 })
+    expect(await env.json('/run', job)).toEqual({ output: 'running\n完成\n', exitCode: 0 })
+    expect(await readFile(join(data, 'live'), 'utf8')).toBe('from-host')
+    expect(await env.json('/run', { ...input('readback'), command: 'sleep 30 & cat result; exit 7' })).toEqual({ output: 'once\n', exitCode: 7 })
+    await env.json('/start', { ...input('cancel'), command: `echo no > discard; (sleep 1; touch "$BANGENT_MOUNTS/repo/late") & echo ready; wait` })
+    await eventually(async () => JSON.stringify(await env.json('/api/nodes/jobs/cancel')).includes('ready'))
+    await env.json('/api/nodes/jobs/cancel/stop', {})
+    await env.completed('cancel', 'stopped')
+    await Bun.sleep(1100)
+    expect(await Bun.file(join(data, 'late')).exists()).toBe(false)
+    expect(await env.json('/stats')).toMatchObject({ stages: 1 })
+    expect(await Bun.file(join(home, 'docker-called')).exists()).toBe(false)
+  } finally {
+    proc.kill()
+    await proc.exited
+  }
+  expect(await run('mode', 'docker')).toBe(0)
+  expect(await run('check')).toBe(1)
+  expect(await Bun.file(join(home, 'docker-called')).exists()).toBe(true)
+}, 30_000)
+
 test.skipIf(Bun.env.BANGENT_TEST_DOCKER !== '1')('CLI and real Docker: isolation, detached execution and local cache reuse', async () => {
   await using env = await fixture()
   const home = join(env.root, 'state')
@@ -336,10 +425,9 @@ test.skipIf(Bun.env.BANGENT_TEST_DOCKER !== '1')('CLI and real Docker: isolation
   const docker = new Docker(config)
   await docker.verify()
   const options = { env: { ...Bun.env, BANGENT_NODE_HOME: home } }
-  const cli = Bun.env.BANGENT_TEST_NODE_CLI
-  const command = cli ? [cli] : [process.execPath, join(import.meta.dir, '../src/cli.ts')]
+  const command = cliCommand()
   const code = await env.issue()
-  const pairing = Bun.spawn([...command, 'pair', env.origin], { ...options, stdin: new TextEncoder().encode(code + '\n'), stdout: 'pipe' })
+  const pairing = Bun.spawn([...command, 'pair', env.origin, '--docker'], { ...options, stdin: new TextEncoder().encode(code + '\n'), stdout: 'pipe' })
   expect(await pairing.exited).toBe(0)
   expect(await new Response(pairing.stdout).text()).not.toContain(code)
   const start = () => Bun.spawn([...command, 'start'], { ...options, stdout: 'ignore' })

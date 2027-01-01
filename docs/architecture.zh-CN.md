@@ -11,12 +11,12 @@ Web / Android → Worker → ComputerDO（登录、索引、偏好、记忆）
                                 ↕
                         每会话一个 RuntimeDO（Pi Durable）
                           │                     │
-                 每项目一个 WorkspaceDO       RelayDO ← 出站 WSS ← Node → Docker
+                 每项目一个 WorkspaceDO       RelayDO ← 出站 WSS ← Node → 主机 / Docker
                           │                     │                    │
                    Computer FS / R2 / S3        └──── 设备存储卷 ─────┘
 ```
 
-项目 ID 不依赖宿主路径。Pi 和客户端查看同一个已提交版本。节点缓存项目副本，执行时独占可续期写租约，结束时只提交校验过的改动。一台设备提供存储，另一台设备也能执行。中继不持有会话历史，没有公共中心服务。[决策 0036](decisions/0036-personal-computer.md) · [部署与迁移](cloudflare.zh-CN.md) · [设备](node.zh-CN.md) · [术语](../GLOSSARY.md)。
+项目 ID 不依赖宿主路径。Pi 和客户端查看同一个已提交版本。节点缓存项目副本，执行时独占可续期写租约，结束时只提交校验过的改动。一台设备提供存储，另一台设备也能执行。中继不持有会话历史，没有公共中心服务。[决策 0036](decisions/0036-personal-computer.md) · [本机授权](decisions/0037-node-execution-mode.md) · [部署与迁移](cloudflare.zh-CN.md) · [设备](node.zh-CN.md) · [术语](../GLOSSARY.md)。
 
 本页后续内容描述独立的单机版本。
 

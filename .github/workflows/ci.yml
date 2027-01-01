@@ -56,7 +56,7 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - name: Install and set up the packed Bangent Node CLI
+      - name: Install the packed Bangent Node CLI and prepare the optional Docker image
         run: |
           npm pack ./packages/node/npm --pack-destination "$RUNNER_TEMP"
           npm install -g --prefix "$RUNNER_TEMP/cli" --ignore-scripts "$RUNNER_TEMP"/bangent-node-*.tgz
@@ -64,8 +64,9 @@ jobs:
           version=$(node -p 'require("./packages/node/npm/package.json").version')
           cd "$RUNNER_TEMP"
           test "$("$cli" --version)" = "$version"
-          BANGENT_NODE_HOME="$RUNNER_TEMP/node-state" "$cli" setup
-      - name: Exercise node recovery on real Docker without skipped tests
+          BANGENT_NODE_HOME="$RUNNER_TEMP/node-state" "$cli" check
+          BANGENT_NODE_HOME="$RUNNER_TEMP/node-state" "$cli" setup --docker
+      - name: Exercise native and Docker recovery without skipped tests
         env:
           BANGENT_TEST_DOCKER: '1'
           BANGENT_TEST_NODE_CLI: ${{ runner.temp }}/cli/bin/bangent-node

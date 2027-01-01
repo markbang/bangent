@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 Bangent is a self-hosted personal computer for [Pi](https://pi.dev). Start from Web or Android, keep your projects and chats when a device goes offline and run commands on machines you own. One owner per installation. Pre-alpha.
 
-- **[Deploy on your Cloudflare account](docs/cloudflare.md)** for chat and project files without an always-on host. [Pair a device](docs/node.md) for Docker jobs, GPU or extra storage. No central service or Bangent account.
+- **[Deploy on your Cloudflare account](docs/cloudflare.md)** for chat and project files without an always-on host. [Pair a device](docs/node.md) to use its tools, GPU or extra storage. Run commands directly with local permission or opt into Docker isolation. No central service or Bangent account.
 - **[Run Docker Compose](#deploy)** on a single host for a persistent Linux sandbox, local Pi session files and CLI extensions. This remains an independent installation. [Migrate a project](docs/cloudflare.md#move-from-compose) only after backing it up.
 
 The operational examples below use Compose. Worker secrets, limits and supported tools are in the Cloudflare guide.

@@ -14,6 +14,7 @@ await mkdir(path)
 await pair(home, origin, (await stdin.text()).trim())
 const config = { ...defaults, name, roots: [path], storage: [{ id: 'disk', kind: 'volume', path, quotaBytes: 50_000_000 }] }
 const stub = {
+  mode: 'docker',
   async start(task) {
     const dir = join(task.root, 'workspace')
     const data = await file(join(dir, 'notes/intro.md')).text()
