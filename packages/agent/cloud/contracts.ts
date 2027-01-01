@@ -6,7 +6,17 @@ export type Settings = {
   ANTHROPIC_API_KEY?: string
   GEMINI_API_KEY?: string
 }
+export type CustomProvider = {
+  id: string
+  name: string
+  api: 'openai-responses' | 'openai-completions' | 'anthropic-messages' | 'google-generative-ai'
+  baseUrl: string
+  apiKey: string
+  headers: Record<string, string>
+  models: Array<string>
+}
 export type SessionContext = {
+  providerRevision?: string
   session: SessionSummary & { cwd: string }
   model: ModelRef
   memory: string
@@ -20,6 +30,7 @@ export type Computer = {
   changeDefault(id: string, change: ChangeProjectDefault): Promise<void>
   saveBrief(id: string, previous: string, body: string): Promise<void>
   context(id: string, question?: string): Promise<SessionContext>
+  customProviders?(): Promise<{ revision: string; providers: Array<CustomProvider> }>
   digest?(sessionId: string, since: number): Promise<Array<{ id: string; title: string; excerpt: string; at: number }>>
   updateSession(id: string, patch: {
     running?: boolean; hasMessages?: boolean; title?: string; result?: SessionResult; excerpt?: string; waiting?: boolean; scheduled?: boolean

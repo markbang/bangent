@@ -10,7 +10,7 @@ import { answerReaderHeader } from '@bangent/protocol'
 import { answerFacts } from '../src/pi/current-answer'
 import { ClientError, sha256 } from './contracts';
 import type { Env, SessionContext } from './contracts';
-import { catalog, providers } from './models'
+import { RuntimeModels } from './models'
 import { prepare, replay, submissionId, withAttachments } from './input'
 import { Projection } from './projection'
 import { page, search } from './protocol'
@@ -22,7 +22,8 @@ import type { Saved, Terminal } from './transcript';
 import { archive, importArchive, points } from './archive'
 import { commands, projectEditor } from './commands'
 
-export { catalog }
+export { catalog, probeProvider } from './models'
+export type { CustomProvider } from './contracts'
 
 const ok = (status = 200) => Response.json({ ok: true }, { status })
 const busy = () => new ClientError('busy', 409)
@@ -45,7 +46,8 @@ export class RuntimeDO extends DurableObject<Env> {
   private pending?: string
   private due = Infinity
   private polling = Infinity
-  private readonly models = catalog(this.env)
+  private readonly registry = new RuntimeModels(this.env)
+  private get models() {return this.registry.choices}
 
   private get computer() {return this.env.COMPUTER.getByName('owner')}
   private get relay() {return this.env.RELAY.getByName('owner')}
@@ -79,6 +81,7 @@ export class RuntimeDO extends DurableObject<Env> {
     }
     const info = await this.computer.context(this.sessionId, question)
     if (info.session.id !== this.sessionId) {throw new Error('Runtime session mismatch')}
+    await this.registry.refresh(this.computer, info.providerRevision, !!(this.pending || this.live.run || this.live.compactions?.length))
     const wasSuspended = this.open && this.suspended
     this.info = info
     if (this.open) {
@@ -92,7 +95,7 @@ export class RuntimeDO extends DurableObject<Env> {
       schedules: { read: async () => (await this.saved()).schedules, change: input => this.change(input) },
     }))
     this.harness = await Harness.open(storage, {
-      registry, models: providers(this.env), onWake: wake => {void this.arm(wake).catch(() => this.ctx.abort('Alarm write failed'))},
+      registry, models: this.registry.active, onWake: wake => {void this.arm(wake).catch(() => this.ctx.abort('Alarm write failed'))},
     }, context)
     const { model, thinking } = this.info
     const thinkingLevel = this.levels(model).find(item => item === thinking)
@@ -194,6 +197,7 @@ export class RuntimeDO extends DurableObject<Env> {
         await this.computer.updateSession(this.sessionId, { waiting: true })
         return Response.json({ disposition: 'handled' })
       }
+      if (!action) {await this.requireModel()}
       const content = await withAttachments(data, this.computer, this.sessionId)
       if ('draftBase' in body && body.draftBase && body.draftBase !== await sha256(saved.draft)) {throw new ClientError('stale-draft', 409)}
       if (data.bangentChange && this.history.answer?.revision !== data.bangentChange.revision) {throw new ClientError('stale-answer', 409)}
@@ -364,14 +368,19 @@ export class RuntimeDO extends DurableObject<Env> {
   private levels(ref: ModelRef) {
     return this.models.find(model => model.provider === ref.provider && model.id === ref.id)?.thinkingLevels ?? []
   }
+  private async requireModel() {
+    const { model } = await this.state()
+    if (!this.models.some(m => m.provider === model.provider && m.id === model.id)) {throw new ClientError('model-unavailable', 409)}
+    if (this.registry.changing) {throw busy()}
+  }
   async summarize(excerpt: string) {
     const ref = await this.serialized(async () => {
       await this.start()
-      if (this.suspended || this.pending) {return}
+      if (this.suspended || this.pending || this.live.run || this.live.compactions?.length) {return}
       return (await this.state()).model
     })
     if (!ref) {return}
-    const models = providers(this.env)
+    const models = this.registry.active
     const model = models.getModel(ref.provider, ref.id)
     if (!model) {return}
     const response = await models.completeSimple(model, {
@@ -389,6 +398,7 @@ export class RuntimeDO extends DurableObject<Env> {
     return { model, thinkingLevel: agent.thinkingLevel, thinkingLevels: this.levels(model), sessionName: this.info.session.title }
   }
   private async configure(ref: ModelRef, level?: string) {
+    if (this.registry.changing) {throw busy()}
     const { provider, id } = ref
     const thinkingLevel = this.levels(ref).find(item => item === level)
     if (!this.models.some(m => m.id === id && m.provider === provider) || level !== undefined && !thinkingLevel) {throw invalid()}
@@ -451,6 +461,7 @@ export class RuntimeDO extends DurableObject<Env> {
         case 'compact': {
           const { instructions } = await bodyOf<{ instructions?: string }>(request)
           if (instructions !== undefined && typeof instructions !== 'string') {throw invalid()}
+          await this.requireModel()
           await this.arm({ active: true })
           await this.root.compact(instructions, context)
           return ok(202)
@@ -496,8 +507,10 @@ export class RuntimeDO extends DurableObject<Env> {
       await this.start()
       if (this.history.entries.length || this.pending) {throw new Error('Restore requires a new session')}
       const state = await importArchive(this.root, data)
-      if (state?.model && this.models.some(m => m.provider === state.model.provider && m.id === state.model.id)) {
-        await this.configure(state.model, state.thinkingLevel)
+      if (state?.model && typeof state.model.provider === 'string' && typeof state.model.id === 'string') {
+        const { provider, id } = state.model
+        const level = this.levels(state.model).find(item => item === state.thinkingLevel)
+        await this.root.configure({ model: { provider, modelId: id }, thinkingLevel: level ?? null }, context)
       }
       await this.history.load(this.root)
       await this.ctx.storage.put('recorded', this.history.entries.at(-1)?.id ?? -1)
