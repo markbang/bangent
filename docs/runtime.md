@@ -17,7 +17,9 @@ Export `RuntimeDO` from [`packages/agent/cloud/index.ts`](../packages/agent/clou
 
 The gateway authenticates the owner, enforces CSRF on writes and sets trusted reader headers. Never expose the object or its RPC methods directly to clients. Forward the original `/api/sessions/:id` path to `RUNTIMES.getByName(id).fetch(request)`. For authorized public links, use only `shared()`. Call `refresh()` after a share or archive change to stop active work and suspend alarms for follow-ups, or to re-arm them when the chat is private and active again.
 
-The gateway chooses an initial model from `catalog(env)` and supplies it in `Computer.context(id)`. Configure at least one of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` as Worker secrets. `BANGENT_PROVIDER=fake` selects `fake/fake` for tests only. It can invoke real tools; do not enable it on a public deployment. Neither model keys nor `GITHUB_TOKEN` belong in the workspace or node environment.
+The gateway selects a new chat's model from `catalog(env, custom)`. Use [Web settings](cloudflare.md#connect-a-model-in-web) for OpenAI Responses, Chat Completions, Anthropic Messages or Gemini endpoints. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` remain optional. `Computer.context(id)` carries the model reference and configuration revision, never credentials. On cold start or revision change the runtime loads the configuration through private `Computer.customProviders()` RPC. Custom secrets are applied only to HTTPS headers; redirects are disabled. Active tool rounds finish with their original configuration. A removed model is not silently replaced: new submissions return `409 model-unavailable` until you select another model.
+
+`BANGENT_PROVIDER=fake` selects `fake/fake` for tests only. It can invoke real tools; do not enable it on a public deployment. Neither model keys nor `GITHUB_TOKEN` belong in the workspace or node environment.
 
 ## Run and reconnect
 

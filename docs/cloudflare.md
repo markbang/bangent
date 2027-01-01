@@ -6,7 +6,7 @@ One owner per deployment. Cloudflare stores your chats and projects and connects
 
 ## First deployment
 
-1. Enable Workers Paid, R2 and a workers.dev subdomain in your own Cloudflare account. Have a model provider key ready. Use Git, Bun 1.5.0+ and Node.js 24.22.3 (minimum 22.19). You do not need Docker to deploy the Worker.
+1. Enable Workers Paid, R2 and a workers.dev subdomain in your own Cloudflare account. Use Git, Bun 1.5.0+ and Node.js 24.22.3 (minimum 22.19). Deployment requires neither Docker nor a model key.
 2. Run these commands at the repository root. Check the Worker name `bangent` and private bucket name `bangent-files` in [wrangler.jsonc](../wrangler.jsonc) first. If either belongs to another app, choose distinct names and adjust the bucket command. Do not overwrite an existing app or enable public bucket access.
 
 ```sh
@@ -18,15 +18,25 @@ bun x --no-install wrangler r2 bucket create bangent-files
 bun run cloud:deploy
 ```
 
-3. Confirm Wrangler is using the intended account. The first deployment registers four SQLite Durable Object classes and uploads Web assets. The login gate returns 503 until provisioned; there is no public signup. Enter your email, a random password from a password manager (at least 16 characters) and a provider key at these prompts. Substitute `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` in the last line if appropriate. Never put values in command arguments, the workspace or a model prompt.
+3. The first deployment registers four SQLite Durable Object classes and uploads Web assets. With no owner or setup token the site returns 503; there is no public signup. **New installation only:** generate and save a random setup token in your password manager (64 random hex characters recommended). Enter it at this interactive prompt. Never put secrets in command arguments, URLs, the workspace or a chat.
 
 ```sh
-bun x --no-install wrangler secret put BANGENT_OWNER_EMAIL
-bun x --no-install wrangler secret put BANGENT_OWNER_PASSWORD
-bun x --no-install wrangler secret put OPENAI_API_KEY
+bun x --no-install wrangler secret put BANGENT_SETUP_TOKEN
 ```
 
-4. Open the HTTPS URL from the deployment. `{"ok":true}` at `/api/health` indicates the owner is configured, **not** that a model or node is ready. Sign in, select a model in Settings and send a message. Use the same HTTPS origin and credentials on Android. Manage devices and storage in Web, including mobile browsers. Changing the owner email or password invalidates existing logins; revoke devices separately.
+4. Open the deployed HTTPS site. On `/setup`, enter an email address, a separate strong password (at least 16 characters) and the token. Creating the account signs you in and permanently closes setup. You can now run `bun x --no-install wrangler secret delete BANGENT_SETUP_TOKEN`. `/api/health` returns 503 before setup and `{"ok":true}` once an owner exists. It does not check models or devices.
+
+**Upgrading an existing installation:** keep `BANGENT_OWNER_EMAIL` and `BANGENT_OWNER_PASSWORD`; no token is needed. This valid pair of Worker secrets takes precedence and replaces any owner created on the web. Removing the pair neither restores an earlier account nor reopens setup. A deployer can set the pair to recover access after losing a web password. Changing credentials invalidates existing logins; revoke devices separately.
+
+## Connect a model in Web
+
+With no models, signing in takes you to **Settings → Model providers**. Adding, testing, editing and removing providers requires no redeploy.
+
+1. Enter a name, protocol, HTTPS Base URL and API key. Typical bases are `https://api.openai.com/v1` for OpenAI Responses or Chat Completions, `https://api.anthropic.com/v1` for Anthropic Messages and `https://generativelanguage.googleapis.com/v1beta` for Gemini. For a gateway, use its own base including any version prefix. Omit operation paths like `/responses` or `/chat/completions`, query parameters and secrets. Add custom headers such as `X-Tenant` if required. Authentication headers are set automatically.
+2. **Fetch models** and pick the ones you want or enter one model ID per line. One installation supports up to 32 custom providers with up to 256 models and 12 custom headers each. **Test connection** sends a short request to the first model and may incur a charge. Neither action saves settings.
+3. Save and start chatting. Choose a different **Default model** for new chats at any time. Leave a key or header value blank to keep it when editing. Changing the endpoint or protocol requires re-entry and affects future requests from existing chats on that provider. Add a separate provider to limit a change to new chats. Removing a provider preserves history and requires you to pick another model to continue affected chats.
+
+Existing `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` bindings still work and are read-only in Web. Custom keys and header values are encrypted and excluded from project archives. Preserve the private R2 object `private/provider-key-v1` and exclude it from expiration rules. Android uses the same HTTPS origin and credentials. Manage providers, devices and storage in Web.
 
 With multiple accounts, set the same `CLOUDFLARE_ACCOUNT_ID` before creating the bucket, deploying or changing secrets. For local work only, put test credentials and `BANGENT_PROVIDER=fake` in an ignored `.dev.vars` and run `bun run cloud:dev`. The fake model can invoke real tools. Never enable it on a public deployment or pair production nodes to a test instance.
 

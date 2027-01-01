@@ -6,7 +6,7 @@
 
 ## 首次部署
 
-1. 使用自己的 Cloudflare 账号，开通 Workers Paid、R2 和 workers.dev 子域名。准备一个模型服务的 API 密钥。机器上安装 Git、Bun 1.5.0+、Node.js 24.22.3（至少 22.19）。部署 Worker 不需要 Docker。
+1. 使用自己的 Cloudflare 账号，开通 Workers Paid、R2 和 workers.dev 子域名。机器上安装 Git、Bun 1.5.0+、Node.js 24.22.3（至少 22.19）。部署 Worker 不需要 Docker 或模型密钥。
 2. 在仓库根目录运行以下命令。第一次部署前检查 [wrangler.jsonc](../wrangler.jsonc) 中的 Worker 名 `bangent` 和私有桶 `bangent-files`。如果名字已被其他应用使用，请改成独立名称，并同步修改建桶命令；不要覆盖旧应用，不要开启 R2 的公开访问。
 
 ```sh
@@ -18,15 +18,25 @@ bun x --no-install wrangler r2 bucket create bangent-files
 bun run cloud:deploy
 ```
 
-3. 确认 Wrangler 显示的是自己的账号。首次发布会创建四个 SQLite Durable Object 类并上传 Web 静态资源。未配置使用者时登录入口返回 503，不能在网页上抢注。通过下列命令的交互提示分别输入邮箱、密码管理器生成的随机密码（至少 16 个字符）和密钥。第三行也可以改为 `ANTHROPIC_API_KEY` 或 `GEMINI_API_KEY`。不要将值作为命令参数、放进工作区或发给模型。
+3. 首次发布会创建四个 SQLite Durable Object 类并上传 Web 静态资源。没有使用者或初始化凭证时，站点返回 503，不开放注册。**仅新实例**：用密码管理器生成并保存一段随机初始化凭证（推荐 64 位随机十六进制字符），在以下命令的交互提示里输入。不要把凭证放进命令参数、网址、工作区或对话。
 
 ```sh
-bun x --no-install wrangler secret put BANGENT_OWNER_EMAIL
-bun x --no-install wrangler secret put BANGENT_OWNER_PASSWORD
-bun x --no-install wrangler secret put OPENAI_API_KEY
+bun x --no-install wrangler secret put BANGENT_SETUP_TOKEN
 ```
 
-4. 访问发布输出中的 HTTPS 站点。`/api/health` 返回 `{"ok":true}` 表示已配置使用者，**不代表模型或设备可用**。登录后在「设置」选模型并发一条测试消息。Android 使用同一个 HTTPS 根地址和账号。配对与存储管理使用网页版（支持手机浏览器）。轮换邮箱或密码会使原有登录失效；设备凭据须单独撤销。
+4. 打开发布输出中的 HTTPS 地址，进入 `/setup`。输入邮箱、独立的强密码（至少 16 个字符）和初始化凭证。创建成功后自动登录，初始化入口永久关闭。此时可执行 `bun x --no-install wrangler secret delete BANGENT_SETUP_TOKEN`。`/api/health` 在初始化前返回 503，之后返回 `{"ok":true}`，不代表模型或设备可用。
+
+**升级已有实例：** 保留原有 `BANGENT_OWNER_EMAIL` 和 `BANGENT_OWNER_PASSWORD`，无需初始化凭证。有效的这对 Worker Secrets 始终优先，并会替换网页创建的账号；删除它们不会恢复旧账号或重新开放初始化。忘记网页密码时可由部署者设置这对密钥接管登录。轮换登录信息会使原有登录失效，设备凭据须单独撤销。
+
+## 在网页配置模型
+
+首次登录没有可用模型时，会直接进入「设置 → 模型供应商」。此后添加、测试、编辑或删除供应商都不需要重新部署。
+
+1. 填写名称、API 协议、供应商给出的 HTTPS Base URL 和 API Key。OpenAI Responses 和 Chat Completions 通常使用 `https://api.openai.com/v1`，Anthropic Messages 使用 `https://api.anthropic.com/v1`，Gemini 使用 `https://generativelanguage.googleapis.com/v1beta`。使用中转服务时填写它自己的地址，保留版本前缀，不要附加 `/responses`、`/chat/completions`、查询参数或密钥。可添加自定义请求头，例如 `X-Tenant`；认证头由系统设置。
+2. 点击「获取模型」并选择要使用的模型，或每行手动填写一个模型 ID。每个实例最多 32 个自定义供应商，每个最多 256 个模型和 12 个自定义请求头。「测试连接」仅向第一个模型发送简短请求，可能计费；获取和测试不会保存配置。
+3. 保存后开始对话。在「默认模型」中可切换新对话使用的模型。编辑时密钥和请求头的值留空表示保留；更换地址或协议后必须重新填写。修改地址会影响该供应商下现有对话的后续请求，若只想用于新对话，请另加供应商。删除供应商保留历史，旧对话需手动选择其他模型才能继续。
+
+已有 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 仍可使用，在网页上只读。自定义密钥和请求头值加密保存，不随项目备份导出；请保留私有 R2 对象 `private/provider-key-v1`，不要对它配置过期规则。Android 使用同一 HTTPS 根地址和登录信息，供应商、设备和存储通过网页版管理。
 
 多账号时请在建桶、发布和设置密钥前设置同一个 `CLOUDFLARE_ACCOUNT_ID`。本地调试可在未跟踪的 `.dev.vars` 设置测试邮箱、随机密码和 `BANGENT_PROVIDER=fake` 后运行 `bun run cloud:dev`。模拟模型能调用真实工具，只能用于隔离测试，不能用于公网实例。不要把生产设备配对到测试实例。
 
