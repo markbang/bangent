@@ -29,6 +29,7 @@ export const paths = {
   settingsProvider: (provider: string) => `/api/settings/providers/${segment(provider)}`,
   settingsModel: '/api/settings/model',
   settingsModelOverrides: '/api/settings/model-overrides',
+  settingsEnvironment: '/api/settings/environment',
   extensions: '/api/settings/extensions',
   usage: (timeZone: string) => `/api/usage?tz=${segment(timeZone)}`,
   projects: '/api/projects',

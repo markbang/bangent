@@ -13,6 +13,7 @@ export type CatalogModel = ModelRef & {
   name?: string
   /** Effective token capacity reported by this Pi runtime, not usage or the manufacturer's maximum. */
   contextWindow?: number
+  maxTokens?: number
   /** The thinking levels Pi offers this model, `off` first; empty when Pi has no model. */
   thinkingLevels?: Array<string>
   /** The level a new session of this model starts on. */
@@ -20,6 +21,20 @@ export type CatalogModel = ModelRef & {
 }
 
 export const modelKey = ({ provider, id }: ModelRef): string => `${provider}/${id}`
+
+export const modelThinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export const contextWindowLimits = { min: 4096, max: 10_000_000 } as const
+export type ModelTuning = {
+  contextWindow?: number
+  maxTokens?: number
+  thinkingLevels?: Array<string>
+  thinkingLevel?: string
+}
+export type ModelTunings = Record<string, ModelTuning>
+
+/** Values are write-only. Replacing or deleting a variable requires the current revision. */
+export type CommandVariable = { name: string; revision: string }
+export type CommandVariableInput = { name: string; value: string; revision?: string }
 
 /** `GET /api/settings`: what Pi makes of its agent directory. Never a key. */
 export type SettingsView = {
@@ -35,6 +50,9 @@ export type SettingsView = {
   /** The top-level `modelOverrides` object of `models.json`; all model fields, no keys. */
   // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Pi owns each provider's override schema.
   modelOverrides: Record<string, unknown>
+  /** On Workers overrides are keyed by modelKey, independent of the default model. */
+  modelRevision?: string
+  environment?: Array<CommandVariable>
   agentDir: string
   error?: string
 }
