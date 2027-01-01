@@ -13,7 +13,9 @@ import { isThemePreference } from '../appearance'
 import { isLocalePreference, useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { useTheme } from '../theme/use-theme'
+import { forget, remember } from '../request-cache'
 import { ComputerSettings } from './computer-settings'
+import { ProviderSettings } from './provider-settings'
 import { diagnosticsRows, formatCheckedAt } from './diagnostics'
 
 const styles = create({
@@ -125,7 +127,7 @@ export function SettingsPage() {
   const { locale: resolvedLocale, t, preference: locale, setPreference: setLocale } = useI18n()
   const { preference: theme, setPreference: setTheme } = useTheme()
   const [settings, setSettings] = useState<SettingsView>()
-  const modelOptions = (settings?.models ?? []).map((model) => ({ value: `${model.provider}/${model.id}`, label: model.name ?? model.id, detail: model.provider }))
+  const modelOptions = (settings?.models ?? []).map((model) => ({ value: `${model.provider}/${model.id}`, label: model.name ?? model.id, detail: model.providerName ?? model.provider }))
   const [extensions, setExtensions] = useState<Array<PiExtension>>([])
   const [packageName, setPackageName] = useState('')
   const [busy, setBusy] = useState<'install' | 'remove'>()
@@ -149,6 +151,14 @@ export function SettingsPage() {
   useEffect(() => () => {
     diagnosticsAbort.current?.abort()
   }, [])
+
+  function settingsChanged(view: SettingsView) {
+    setSettings(view)
+    setModelError(undefined)
+    setDiagnostics(undefined)
+    remember('settings', view)
+    if (view.computer) {forget('session:')}
+  }
 
   async function runDiagnostics() {
     diagnosticsAbort.current?.abort()
@@ -233,10 +243,17 @@ export function SettingsPage() {
         />
       </Section>
 
-      <Section preference id="settings-default-model" title={t('settings.defaultModel')} hint={t('settings.defaultModelHint')}>
+      {settings?.computer && (
+        <Section id="settings-providers" title={t('provider.title')} hint={!settings.models.length ? t('provider.first') : undefined}>
+          <ProviderSettings settings={settings} onChange={settingsChanged} />
+        </Section>
+      )}
+
+      {(!settings?.computer || settings.models.length > 0) && <Section preference id="settings-default-model" title={t('settings.defaultModel')} hint={t('settings.defaultModelHint')}>
         <div aria-busy={!settings && !loadError} {...props(styles.field)}>
           {settings || loadError ? (
             <Combobox
+              key={settings?.computer ? settings.model : undefined}
               label={t('settings.defaultModel')}
               hideLabel
               clearLabel={t('settings.clearModel')}
@@ -251,7 +268,7 @@ export function SettingsPage() {
                 const [provider, ...id] = option.value.split('/')
                 setModelBusy(true)
                 setModelError(undefined)
-                void api.settings.saveModel({ provider, id: id.join('/') }).then(setSettings).catch((error: unknown) => setModelError(error instanceof Error ? error.message : String(error))).finally(() => setModelBusy(false))
+                void api.settings.saveModel({ provider, id: id.join('/') }).then(settingsChanged).catch((error: unknown) => setModelError(error instanceof Error ? error.message : String(error))).finally(() => setModelBusy(false))
               }}
             />
           ) : (
@@ -262,7 +279,7 @@ export function SettingsPage() {
           )}
           {(loadError ?? modelError) && <p role="alert" {...props(styles.error)}>{loadError ?? modelError}</p>}
         </div>
-      </Section>
+      </Section>}
 
       {settings?.computer && <Section id="settings-computer" title={t('computer.title')}><ComputerSettings /></Section>}
 

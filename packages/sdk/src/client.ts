@@ -1,10 +1,10 @@
 import { encodeMemoryProject, foldedTranscript, memoryPageHeader, memoryProjectHeader, paths, richViewsHeader } from '@bangent/protocol';
 import type { AnswerAction, CurrentAnswer, FirstMemoryFrame, FollowUpAction, FollowUpsAnswer, Workbench } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
-import type { ComputerInfo, DeviceChoice, Devices, FileManifest, Pairing, Placement, ProjectBrief } from '@bangent/protocol'
+import type { ComputerInfo, DeviceChoice, Devices, FileManifest, Pairing, Placement, ProjectBrief, ProviderDraft } from '@bangent/protocol'
 import type { MemoryPage } from './first-memory'
 import type { ChangeProjectDefault, ChangeProjectMemory, ProjectDefaultCount, ProjectDefaults, ProjectMemoryResult, ToolResult, TrustQuestion } from '@bangent/protocol'
-import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SetupCredentials, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -178,7 +178,7 @@ export function createClient({ baseUrl = '', collections: lists, richViews, fetc
     auth: {
       state: (options?: CallOptions) => read<AuthState>(paths.authState, { ...options }),
       /** Makes the admin account while none exists, and signs it in. */
-      setup: (credentials: Credentials) => read<SignedIn>(paths.setup, jsonBody('POST', credentials)),
+      setup: (credentials: SetupCredentials) => read<SignedIn>(paths.setup, jsonBody('POST', credentials)),
       login: (credentials: Credentials) => read<SignedIn>(paths.login, jsonBody('POST', credentials)),
       logout: async () => void (await call(paths.logout, { method: 'POST' })),
       me: (options?: CallOptions) => read<SignedIn>(paths.me, { ...options }),
@@ -201,7 +201,15 @@ export function createClient({ baseUrl = '', collections: lists, richViews, fetc
       diagnostics: (options?: CallOptions) => read<DiagnosticsReport>(paths.settingsDiagnostics, { ...options }),
       saveProvider: (provider: string, body: ProviderBody) => read<SettingsView>(paths.settingsProvider(provider), jsonBody('PUT', body)),
       saveKey: (provider: string, apiKey: string) => read<SettingsView>(paths.settingsProvider(provider), jsonBody('PUT', { apiKey })),
-      removeProvider: (provider: string) => read<SettingsView>(paths.settingsProvider(provider), { method: 'DELETE' }),
+      discoverModels: (draft: ProviderDraft, options?: CallOptions) =>
+        read<{ models: Array<string> }>(paths.discoverModels, jsonBody('POST', draft, options)),
+      testProvider: (draft: ProviderDraft, options?: CallOptions) => read<Ok>(paths.testProvider, jsonBody('POST', draft, options)),
+      saveManagedProvider: (draft: ProviderDraft) => draft.id
+        ? read<SettingsView>(paths.settingsProvider(draft.id), jsonBody('PUT', draft))
+        : read<SettingsView>(paths.settingsProviders, jsonBody('POST', draft)),
+      removeProvider: (provider: string, revision?: string) => read<SettingsView>(paths.settingsProvider(provider), {
+        method: 'DELETE', ...(revision && { headers: { 'if-match': `"${revision}"` } }),
+      }),
       saveModel: (model: ModelRef, thinking?: string) =>
         read<SettingsView>(paths.settingsModel, jsonBody('PUT', { provider: model.provider, model: model.id, ...(thinking !== undefined && { thinking }) })),
       saveModelOverrides: (modelOverrides: SettingsView['modelOverrides']) => read<SettingsView>(paths.settingsModelOverrides, jsonBody('PUT', { modelOverrides })),

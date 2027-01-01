@@ -17,7 +17,9 @@
 
 网关负责所有者认证、写请求的 CSRF 校验和可信读取头。不要将对象或 RPC 方法直接暴露给客户端。转发请求到 `RUNTIMES.getByName(id).fetch(request)` 时保留原始 `/api/sessions/:id` 路径。对已授权公开的分享链接，只使用 `shared()`。分享或归档状态变化后调用 `refresh()`，停止正在执行的任务并暂停定时提醒；对话恢复为未归档私聊后再重新调度。
 
-网关从 `catalog(env)` 选择初始模型，通过 `Computer.context(id)` 传入。至少将 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 之一设为 Worker 密钥。`BANGENT_PROVIDER=fake` 仅供测试，选择 `fake/fake`。它可以调用真实工具，不要在对外部署中启用。不要将模型密钥或 `GITHUB_TOKEN` 放入工作区或执行节点环境。
+网关从 `catalog(env, custom)` 选择新对话的模型。通过[网页设置](cloudflare.zh-CN.md#在网页配置模型)添加兼容 OpenAI Responses、Chat Completions、Anthropic Messages 或 Gemini 的供应商，也可以继续使用 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`。`Computer.context(id)` 提供模型引用和配置版本，不含凭据。运行时仅在版本变化或冷启动时通过私有 `Computer.customProviders()` 读取配置。密钥仅在 HTTPS 请求头中注入，禁止重定向。正在运行的工具轮次沿用原配置；已移除的模型不会被静默替换，后续提交返回 `409 model-unavailable`，需要手动选模型。
+
+`BANGENT_PROVIDER=fake` 仅供测试，选择 `fake/fake`。它可以调用真实工具，不要在对外部署中启用。不要将模型密钥或 `GITHUB_TOKEN` 放入工作区或执行节点环境。
 
 ## 运行与重连
 

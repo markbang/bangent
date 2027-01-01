@@ -1,4 +1,4 @@
-import { catalog } from '../../packages/agent/cloud'
+import { catalog, probeProvider } from '../../packages/agent/cloud'
 import { Computer } from '../../packages/server/cloud/computer'
 import type { Env } from '../../packages/server/cloud/env'
 import web from '../../apps/web/dist/server/server.js'
@@ -9,7 +9,7 @@ export { WorkspaceDO } from '../../packages/server/cloud/workspace'
 
 export class ComputerDO extends Computer {
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env, catalog)
+    super(ctx, env, catalog, probeProvider)
   }
 }
 

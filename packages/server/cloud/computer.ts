@@ -8,7 +8,7 @@ import type { AuthEnv } from '../src/auth/http'
 import { archiveRoutes } from './archive'
 import { Attachments } from './attachments'
 import { loginRoutes } from './auth'
-import type { Catalog, Env } from './env'
+import type { Catalog, Env, Probe } from './env'
 import { Index, busy, missing, scrub, summary } from './index-store'
 import type { Update } from './index-store'
 import { CloudMemory } from './memory'
@@ -24,9 +24,9 @@ export class Computer extends DurableObject<Env> {
   private readonly settings: Settings
   private readonly app = new Hono<AuthEnv>()
 
-  constructor(ctx: DurableObjectState, env: Env, catalog: Catalog) {
+  constructor(ctx: DurableObjectState, env: Env, catalog: Catalog, probe: Probe) {
     super(ctx, env)
-    this.settings = new Settings(env, this.sql, catalog)
+    this.settings = new Settings(env, this.sql, catalog, probe)
     this.sql.exec('CREATE TABLE IF NOT EXISTS removed(project TEXT PRIMARY KEY)')
     const { app, index } = this
     app.get('/api/shared/sessions/:id', async (c) => {
@@ -102,8 +102,16 @@ export class Computer extends DurableObject<Env> {
     app.notFound((c) => c.json({ error: { code: 'not-found', message: 'Unknown route.' } }, 404))
   }
 
-  override fetch(request: Request) {
-    return this.app.fetch(request)
+  override async fetch(request: Request) {
+    const response = await this.app.fetch(request)
+    if (response.status === 204 && request.method === 'GET' && new URL(request.url).pathname === '/' && !this.settings.view().model) {
+      return new Response(null, {status:302, headers: { location: '/settings', 'cache-control': 'no-store' }})
+    }
+    return response
+  }
+
+  customProviders() {
+    return this.settings.providers.snapshot()
   }
 
   context(id: string, question = '') {
@@ -117,6 +125,7 @@ export class Computer extends DurableObject<Env> {
     return {
       session: { ...summary(row), cwd: this.index.project(row.project).path },
       model: chosen ? { provider: chosen.provider, id: chosen.id } : { provider: 'openai', id: 'gpt-4.1-mini' },
+      providerRevision: this.settings.providers.revision,
       thinking: chosen?.thinkingLevel,
       defaults,
       brief,

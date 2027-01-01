@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
-import { RuntimeDO, catalog } from '../index'
+import { RuntimeDO, catalog, probeProvider } from '../index'
+import type { CustomProvider } from '../index'
 import type { Computer, Env, SessionContext } from '../contracts'
 
 export { RuntimeDO }
@@ -8,8 +9,22 @@ type TestEnv = Omit<Env, 'COMPUTER'> & { RUNTIMES: DurableObjectNamespace<Runtim
 export class ComputerDO extends DurableObject implements Computer {
   async changeDefault(id: string, change: Parameters<Computer['changeDefault']>[1]) {await this.ctx.storage.put(`pref:${id}`, change)}
   async saveBrief(id: string, previous: string, body: string) {await this.ctx.storage.put(`brief:${id}`, { previous, body })}
+  async configure(providers: Array<CustomProvider>) {
+    const revision = crypto.randomUUID()
+    await this.ctx.storage.put('settings', { revision, providers })
+    return revision
+  }
+  async customProviders() {
+    const settings = await this.ctx.storage.get<{ revision: string; providers: Array<CustomProvider> }>('settings')
+    if (!settings) {throw new Error('Unexpected provider read')}
+    await this.ctx.storage.put('reads', (await this.ctx.storage.get<number>('reads') ?? 0) + 1)
+    return settings
+  }
   async context(id: string): Promise<SessionContext> {
-    return { session: { id, cwd: '/projects/demo', project: 'demo', title: 'Test' }, model: { provider: 'fake', id: 'fake' }, memory: 'remember this', capture: `test-context-${id}`, brief: { revision: '1', body: 'project brief' } }
+    const settings = await this.ctx.storage.get<{ revision: string; providers: Array<CustomProvider> }>('settings')
+    const first = settings?.providers[0]
+    const model = first ? { provider: first.id, id: first.models[0] } : { provider: 'fake', id: 'fake' }
+    return { session: { id, cwd: '/projects/demo', project: 'demo', title: 'Test' }, model, providerRevision: settings?.revision, memory: 'remember this', capture: `test-context-${id}`, brief: { revision: '1', body: 'project brief' } }
   }
   async digest(id: string, since: number) {
     const at = await this.ctx.storage.get<number>('reply-at') ?? Date.now() - 1000
@@ -49,16 +64,26 @@ export class ComputerDO extends DurableObject implements Computer {
     return job ?? null
   }
   async stop(id: string) {await this.ctx.storage.put(id, { state: 'stopped', output: 'Stopped', exitCode: null })}
-  async fetch() {return Response.json(Object.fromEntries(await this.ctx.storage.list()))}
+  async fetch() {
+    const rows = await this.ctx.storage.list()
+    rows.delete('settings')
+    return Response.json(Object.fromEntries(rows))
+  }
 }
 
 export default {
   async fetch(request: Request, env: TestEnv) {
     const path = new URL(request.url).pathname
-    if (path === '/catalog') {return Response.json(catalog(env))}
+    if (path === '/catalog') {return Response.json(catalog(env, request.method === 'POST' ? await request.json() : []))}
+    if (path === '/configure') {return Response.json(await env.COMPUTER.getByName('owner').configure(await request.json()))}
+    if (path === '/probe') {
+      const signal = new URL(request.url).searchParams.has('aborted') ? AbortSignal.abort() : AbortSignal.timeout(5000)
+      return Response.json(await probeProvider(await request.json(), signal))
+    }
     if (path === '/rail') {return env.COMPUTER.getByName('owner').fetch(request)}
     const [, , , id, op] = path.split('/')
     const runtime = env.RUNTIMES.getByName(id)
+    if (op === 'summarize') {return Response.json(await runtime.summarize('private memory excerpt') ?? null)}
     if (op === 'workbench') {return Response.json(await runtime.workbench())}
     if (op === 'branch') {return Response.json(await runtime.branch(new URL(request.url).searchParams.get('id') ?? undefined))}
     if (op === 'backup') {return Response.json(await runtime.backup())}

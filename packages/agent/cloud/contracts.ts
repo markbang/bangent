@@ -1,4 +1,4 @@
-import type { ChangeProjectDefault, ProjectDefault, DirectoryEntry, ModelRef, SessionResult, SessionSummary, TokenTotals } from '@bangent/protocol'
+import type { ChangeProjectDefault, ProjectDefault, DirectoryEntry, ModelRef, ProviderConfig, SessionResult, SessionSummary, TokenTotals } from '@bangent/protocol'
 
 export type Settings = {
   BANGENT_PROVIDER?: string
@@ -6,7 +6,13 @@ export type Settings = {
   ANTHROPIC_API_KEY?: string
   GEMINI_API_KEY?: string
 }
+export type CustomProvider = ProviderConfig & {
+  id: string
+  apiKey: string
+  headers: Record<string, string>
+}
 export type SessionContext = {
+  providerRevision?: string
   session: SessionSummary & { cwd: string }
   model: ModelRef
   memory: string
@@ -20,6 +26,7 @@ export type Computer = {
   changeDefault(id: string, change: ChangeProjectDefault): Promise<void>
   saveBrief(id: string, previous: string, body: string): Promise<void>
   context(id: string, question?: string): Promise<SessionContext>
+  customProviders?(): Promise<{ revision: string; providers: Array<CustomProvider> }>
   digest?(sessionId: string, since: number): Promise<Array<{ id: string; title: string; excerpt: string; at: number }>>
   updateSession(id: string, patch: {
     running?: boolean; hasMessages?: boolean; title?: string; result?: SessionResult; excerpt?: string; waiting?: boolean; scheduled?: boolean

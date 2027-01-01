@@ -1,4 +1,4 @@
-import type { CatalogModel, FollowUp, JsonObject, SharedSession, UiDialog } from '@bangent/protocol'
+import type { CatalogModel, FollowUp, JsonObject, ProviderConfig, SharedSession, UiDialog } from '@bangent/protocol'
 import type { VolumeCall } from './storage'
 import type { WorkspaceDO } from './workspace'
 
@@ -26,6 +26,7 @@ export type Env = {
   GEMINI_API_KEY?: string
   BANGENT_OWNER_EMAIL?: string
   BANGENT_OWNER_PASSWORD?: string
+  BANGENT_SETUP_TOKEN?: string
   BANGENT_NTFY_URL?: string
   BANGENT_NTFY_TOKEN?: string
   BANGENT_MEMORY_SUMMARIES?: string
@@ -36,4 +37,10 @@ export type Env = {
   BANGENT_S3_KEY?: string
   BANGENT_S3_SECRET?: string
 }
-export type Catalog = (env: Env) => Array<CatalogModel>
+export type CustomProvider = ProviderConfig & {
+  id: string
+  apiKey: string
+  headers: Record<string, string>
+}
+export type Catalog = (env: Env, custom?: Array<CustomProvider>) => Array<CatalogModel>
+export type Probe = (provider: CustomProvider, signal: AbortSignal) => Promise<boolean>

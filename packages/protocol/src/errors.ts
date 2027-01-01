@@ -25,6 +25,7 @@ export type ApiErrorCode =
   | 'pi-unavailable'
   | 'pi-refused'
   | 'invalid-settings'
+  | 'model-unavailable'
   | 'invalid-settings-file'
   | 'invalid-credentials'
   | 'invalid-setup'

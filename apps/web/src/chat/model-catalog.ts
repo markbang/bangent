@@ -32,7 +32,7 @@ export function useModelCatalog(catalog: ReadonlyArray<CatalogModel> | null | un
     : option
       ? modelOptionLabel(option)
       : catalog
-        ? t('model.missing', { id: value ?? current.id })
+        ? t('model.missing', { id: current.provider.startsWith('custom-') ? current.id : value ?? current.id })
         : current.id
   const emptyText = catalog === undefined ? copy.loading : catalog === null ? copy.retry : copy.empty
   return { choices, value, label, scope, emptyText, copy, lang: locale }

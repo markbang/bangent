@@ -1,6 +1,7 @@
 import { build } from 'esbuild'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { githubFixture } from './github.mjs'
+import { providerChecks, providerFixture } from './providers.mjs'
 
 const bundle = await build({
   entryPoints: ['cloud/test/worker.ts'], bundle: true, platform: 'neutral', mainFields: ['module', 'main'],
@@ -197,4 +198,14 @@ try {
   const once = await watch(4, 'ci')
   check(once.notice.includes('Not all checks passed'), 'skipped and neutral are not success')
   process.stdout.write('workerd: required checks, GitHub read permissions and one-shot CI OK\n')
+  options.bindings = {}
+  options.outboundService = providerFixture
+  await restart()
+  await providerChecks({ send, json, check, until, answer, restart })
+  options.bindings = { OPENAI_API_KEY: 'fixture-only', ANTHROPIC_API_KEY: 'fixture-only', GEMINI_API_KEY: 'fixture-only' }
+  await restart()
+  const mixed = (await json(`${path}/choices`)).models
+  check(['openai', 'anthropic', 'google', 'custom-0'].every(id => mixed.some(model => model.provider === id)) &&
+    !JSON.stringify(mixed).includes('fixture-only'), 'built-in Worker bindings coexist with custom models')
+  process.stdout.write('workerd: built-in and custom provider coexistence OK\n')
 } finally {await mf.dispose()}

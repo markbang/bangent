@@ -9,6 +9,7 @@ export type ProviderStatus = 'ready' | 'needs-setup' | 'unavailable'
 export type WorkspaceRootSource = 'env' | 'default'
 
 export type CatalogModel = ModelRef & {
+  providerName?: string
   name?: string
   /** Effective token capacity reported by this Pi runtime, not usage or the manufacturer's maximum. */
   contextWindow?: number
@@ -38,7 +39,28 @@ export type SettingsView = {
   error?: string
 }
 
-export type SettingsProvider = {
+export const providerApis = ['openai-responses', 'openai-completions', 'anthropic-messages', 'google-generative-ai'] as const
+export type ProviderApi = (typeof providerApis)[number]
+export type ProviderConfig = { name: string; api: ProviderApi; baseUrl: string; models: Array<string> }
+export type ManagedProvider = {
+  id: string
+  managed: true
+  key: boolean
+  revision: string
+  config: ProviderConfig
+  headerNames: Array<string>
+}
+
+/** Only the request can contain secrets. Omitted values reuse the saved secret at the same endpoint. */
+export type ProviderDraft = ProviderConfig & {
+  id?: string
+  revision?: string
+  apiKey?: string
+  headers: Array<{ name: string; value?: string }>
+}
+
+export type SettingsProvider = ManagedProvider | {
+  managed?: false
   id: string
   /** Whether `models.json` has an `apiKey` for this provider; the key itself is never returned. */
   key: boolean
