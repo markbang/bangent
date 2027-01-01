@@ -56,10 +56,19 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - run: docker build --tag bangent-node:local deploy/node
+      - name: Install and set up the packed Bangent Node CLI
+        run: |
+          npm pack ./packages/node/npm --pack-destination "$RUNNER_TEMP"
+          npm install -g --prefix "$RUNNER_TEMP/cli" --ignore-scripts "$RUNNER_TEMP"/bangent-node-*.tgz
+          cli="$RUNNER_TEMP/cli/bin/bangent-node"
+          version=$(node -p 'require("./packages/node/npm/package.json").version')
+          cd "$RUNNER_TEMP"
+          test "$("$cli" --version)" = "$version"
+          BANGENT_NODE_HOME="$RUNNER_TEMP/node-state" "$cli" setup
       - name: Exercise node recovery on real Docker without skipped tests
         env:
           BANGENT_TEST_DOCKER: '1'
+          BANGENT_TEST_NODE_CLI: ${{ runner.temp }}/cli/bin/bangent-node
         run: |
           bun test packages/node/test --reporter=junit --reporter-outfile=nodes.xml
           grep -q '<testsuites .* skipped="0"' nodes.xml

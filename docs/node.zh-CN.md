@@ -6,25 +6,28 @@
 
 ## 安装与配对
 
-使用非 root 账号、Bun 1.5.0 或更新版本，以及本地运行 **Linux 容器**的 Docker 26+。在与 Worker 相同版本的仓库根目录执行命令。
+使用 x64 或 arm64 设备上的非 root 账号，准备 Node.js 22.19+（22.x）或 24+、npm，以及本地运行 **Linux 容器**的 Docker 26+。[npm 包](https://www.npmjs.com/package/bangent-node) 会安装与平台匹配的 Bun 运行时，无需克隆仓库或全局安装 Bun。
 
 - **Linux**：安装 Docker Engine 和 CLI，确认无需 `sudo` 即可执行 `docker info`，且该账号可写入自己的绑定挂载目录。Docker 权限很高，建议使用专用账号或虚拟机。
 - **macOS**：启动 Docker Desktop，在设置中允许共享 Node 状态目录及只读数据目录。项目中若有仅大小写不同的文件名，请使用区分大小写的文件系统。
-- **Windows**：启用 WSL2 并安装 Linux 发行版，在 Docker Desktop → Resources 中启用该发行版的 WSL 集成。下列命令**全部在 WSL 内**执行，不在 PowerShell 中执行。仓库和状态目录应位于 Linux 文件系统（例如 `~/src`），不要放在 `/mnt/c`。运行期间保持 WSL 和 Docker Desktop 开启。
+- **Windows**：启用 WSL2 并安装 Linux 发行版，在 Docker Desktop → Resources 中启用该发行版的 WSL 集成。下列命令**全部在 WSL 内**执行，不在 PowerShell 中执行。状态目录应位于 Linux 文件系统（例如 `~` 下），不要放在 `/mnt/c`。运行期间保持 WSL 和 Docker Desktop 开启。
 
 ```sh
-./deploy/node/install.sh
-export PATH="$HOME/.local/bin:$PATH"
-bangent-node check
+npm install -g bangent-node
+bangent-node setup
 bangent-node pair https://your-worker.example.com
 bangent-node start
 ```
 
-安装脚本构建本地镜像 `bangent-node:local`，将 `bangent-node` 编译到 `$HOME/.local/bin`（可通过 `BANGENT_NODE_BIN` 修改），无需安装仓库 JS 依赖。镜像包含 Bash、Git、Node.js、npm、Bun、Python 3 和 ripgrep。也可直接运行 `docker build -t bangent-node:local deploy/node`，将命令中的 `bangent-node` 替换为 `bun packages/node/src/cli.ts`。
+将示例地址替换为你自己的 Worker HTTPS 地址，不含路径、参数和凭据。以 Owner 登录，在「设置 → 设备与存储」生成配对码，按 `pair` 提示粘贴，输入不会回显。配对码只能使用一次，十分钟过期，生成新码会使旧码失效。不要把配对码放入 URL、命令行参数、日志或工单。只有本机回环地址可以用 HTTP 调试。
 
-以 Owner 登录，在设备管理中生成配对码，按终端提示粘贴。输入不会回显。配对码只能使用一次，十分钟过期，生成新码会使旧码失效。不要把配对码放入 URL、命令行参数、日志或工单。填写不含路径、参数和凭据的 HTTPS 站点地址，只有本机回环地址可以用 HTTP 调试。
+`npm install` 不会调用 Docker。`setup` 使用内置 Dockerfile 构建本地镜像 `bangent-node:local`，不会把当前目录发送给 Docker，构建后自动检查。镜像包含 Bash、Git、Node.js、npm、Bun、Python 3 和 ripgrep。如果已配置自定义镜像，`setup` 只检查、不构建，请提前准备好镜像。若 npm 跳过了可选依赖，请用 `npm install -g --include=optional bangent-node` 重新安装。
 
-`check` 会初始化 `~/.bangent-node/config.json` 并检查 Docker 和本地存储配置。若要改变状态目录，请在**所有命令之前**统一设置 `BANGENT_NODE_HOME`。专用目录权限为 0700；Node 会拒绝不安全的 `credentials.json`（应为 0600）。Worker 仅保存配对码和设备令牌的哈希。不要复制凭据到其他机器或共享状态目录。每个状态目录只能运行一个前台进程，新连接会替换旧连接。如需自动启动，可用本机服务管理器在 Docker 和 NAS 就绪后，以同一账号托管 `bangent-node start`。
+升级时先停止节点，执行 `npm install -g bangent-node@latest`，再运行 `bangent-node setup` 和 `bangent-node start`。使用原账号和状态目录即可保留配对。`npm uninstall -g bangent-node` 只卸载 CLI，不删除数据、Docker 镜像或配对，停用设备前请先撤销。
+
+**从源码安装**：准备 Bun 1.5.0+ 和 Docker，在仓库根目录执行 `./deploy/node/install.sh`，将 `$HOME/.local/bin` 加入 `PATH`（可用 `BANGENT_NODE_BIN` 修改安装目录）。此方式安装独立可执行文件并执行 `setup`，不需要 npm 包。可用 `command -v bangent-node` 和 `bangent-node --version` 确认当前使用的版本。
+
+`setup` 和 `check` 都会初始化 `~/.bangent-node/config.json` 并检查 Docker 和本地存储配置。若要改变状态目录，请在**所有命令之前**统一设置 `BANGENT_NODE_HOME`。专用目录权限为 0700；Node 会拒绝不安全的 `credentials.json`（应为 0600）。Worker 仅保存配对码和设备令牌的哈希。不要复制凭据到其他机器或共享状态目录。每个状态目录只能运行一个前台进程，新连接会替换旧连接。如需自动启动，可用本机服务管理器在 Docker 和 NAS 就绪后，以同一账号托管 `bangent-node start`。
 
 ## 选择设备和运行任务
 
