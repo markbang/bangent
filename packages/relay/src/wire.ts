@@ -33,6 +33,7 @@ export type Launch = {
   gpu: boolean
   storage: Array<string>
   files: Array<Entry>
+  manifest?: { token: string; base?: string; removed?: Array<string> }
   command: string
   environment?: Record<string, string>
 }
@@ -43,7 +44,7 @@ export type Operation =
   | { type: 'finish'; exitCode: number; changes: Array<Entry>; removed: Array<string> }
   | { type: 'fail'; reason: 'files' | 'storage' | 'sandbox' | 'lost' | 'stopped' }
 export type Call = Operation & { jobId: string; seq: number }
-export type MachineMessage = Call | { type: 'hello'; profile: Profile }
+export type MachineMessage = Call | { type: 'hello'; profile: Profile; manifest?: boolean }
   | { type: 'volumeResult'; id: string; data?: string; error?: string }
 export type RelayMessage = Launch
   | { type: 'welcome'; active: { jobId: string; seq: number; stopping: boolean } | null }

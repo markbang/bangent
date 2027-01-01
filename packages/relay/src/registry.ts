@@ -9,6 +9,7 @@ export type RecordOfJob = {
   version?: number
   committing?: boolean
   renewed: number
+  watcher?: string
 }
 
 export function id(value: string): boolean {
@@ -85,16 +86,27 @@ export class Registry {
       .filter((job) => !project || job.project === project)
   }
 
+  reserve(record: RecordOfJob): void {
+    this.kv.put(`active:${record.job.nodeId}`, record.job.jobId)
+    this.update(record)
+  }
+
   update(record: RecordOfJob): void {
     const { job } = record
     job.updatedAt = Date.now()
     this.kv.put(`job:${job.jobId}`, record)
-    this.kv.put(`active:${job.nodeId}`, job.jobId)
   }
 
-  end(record: RecordOfJob, state: 'succeeded' | 'failed' | 'stopped' | 'interrupted', error?: string, exitCode: number | null = null): void {
+  watch(record: RecordOfJob, watcher: string): void {
+    if (record.watcher === watcher) { return }
+    this.kv.put(`job:${record.job.jobId}`, { ...record, watcher })
+  }
+
+  end(record: RecordOfJob, state: 'succeeded' | 'failed' | 'stopped' | 'interrupted', error?: string, exitCode: number | null = null) {
     const { job } = record
-    if (this.active(job.nodeId)?.job.jobId !== job.jobId) { return }
+    const latest = this.active(job.nodeId)
+    if (latest?.job.jobId !== job.jobId) { return }
+    delete record.watcher
     Object.assign(job, { state, error, exitCode, updatedAt: Date.now() })
     this.kv.put(`job:${job.jobId}`, record)
     this.kv.delete(`active:${job.nodeId}`)
@@ -106,12 +118,14 @@ export class Registry {
       if (expired) { this.kv.delete(`out:${expired.jobId}`) }
     }
     this.kv.put('recent', recent)
+    return latest.watcher
   }
 
   output(jobId: string): string { return this.kv.get<string>(`out:${jobId}`) ?? '' }
-  append(jobId: string, text: string): void {
-    const data = this.output(jobId) + text
+  append(jobId: string, text: string, reset?: boolean): string {
+    const data = (reset ? '' : this.output(jobId)) + text
     const tail = data.length > 65_536 ? `[earlier output omitted]\n${data.slice(-65_510)}` : data
     this.kv.put(`out:${jobId}`, tail)
+    return tail
   }
 }
