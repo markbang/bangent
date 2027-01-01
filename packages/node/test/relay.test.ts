@@ -336,7 +336,8 @@ test.skipIf(Bun.env.BANGENT_TEST_DOCKER !== '1')('CLI and real Docker: isolation
   const docker = new Docker(config)
   await docker.verify()
   const options = { env: { ...Bun.env, BANGENT_NODE_HOME: home } }
-  const command = [process.execPath, join(import.meta.dir, '../src/cli.ts')]
+  const cli = Bun.env.BANGENT_TEST_NODE_CLI
+  const command = cli ? [cli] : [process.execPath, join(import.meta.dir, '../src/cli.ts')]
   const code = await env.issue()
   const pairing = Bun.spawn([...command, 'pair', env.origin], { ...options, stdin: new TextEncoder().encode(code + '\n'), stdout: 'pipe' })
   expect(await pairing.exited).toBe(0)

@@ -6,25 +6,28 @@ Deploy your own single-owner Worker first. A Node connects **outbound** to that 
 
 ## Install and pair
 
-Use a non-root account, Bun 1.5.0 or newer, and Docker 26+ with a local **Linux** engine. From a checkout of the same release as the Worker:
+Use a non-root account on x64 or arm64 with Node.js 22.19+ (22.x) or 24+, npm and Docker 26+ with a local **Linux** engine. The [npm package](https://www.npmjs.com/package/bangent-node) installs its own platform-specific Bun runtime. No checkout or global Bun install is required.
 
 - **Linux:** install Docker Engine and its CLI. Ensure `docker info` works without `sudo` and the account can write to its own bind mounts. Docker access is privileged. Use a dedicated account or VM.
 - **macOS:** start Docker Desktop. Allow file sharing for the state directory and any read-only data directories in Desktop settings. Use a case-sensitive project filesystem when names differ only by case.
-- **Windows:** enable WSL2, install a Linux distribution and enable its WSL integration under Docker Desktop → Resources. Run **all** commands inside that distribution, not PowerShell. Keep the checkout and state on its Linux filesystem (e.g. `~/src`), not `/mnt/c`. Keep WSL and Docker Desktop running.
+- **Windows:** enable WSL2, install a Linux distribution and enable its WSL integration under Docker Desktop → Resources. Run **all** commands inside that distribution, not PowerShell. Keep the node state on its Linux filesystem (e.g. under `~`), not `/mnt/c`. Keep WSL and Docker Desktop running.
 
 ```sh
-./deploy/node/install.sh
-export PATH="$HOME/.local/bin:$PATH"
-bangent-node check
+npm install -g bangent-node
+bangent-node setup
 bangent-node pair https://your-worker.example.com
 bangent-node start
 ```
 
-The installer builds `bangent-node:local` and compiles `bangent-node` into `$HOME/.local/bin` (override with `BANGENT_NODE_BIN`). It only needs the checkout, Bun and Docker, not a JS dependency install. The image includes Bash, Git, Node.js, npm, Bun, Python 3 and ripgrep. Alternatively build with `docker build -t bangent-node:local deploy/node` and replace `bangent-node` with `bun packages/node/src/cli.ts`.
+Replace the example address with your Worker’s HTTPS origin (no path, query or credentials). Sign in as owner, generate a code in **Settings → Devices and storage** and paste it at the hidden `pair` prompt. A new code invalidates the old one; a code expires after ten minutes or one use. Never include it in a URL, shell arguments, a log or a support ticket. HTTP is accepted only on loopback for local testing.
 
-Sign in as owner, generate a pairing code in device management and paste it at the terminal prompt. Input is hidden. A new code invalidates the old one; a code expires after ten minutes or one use. Never include it in a URL, shell arguments, a log or a support ticket. Use HTTPS without a path, query or credentials. HTTP is accepted only on loopback for local testing.
+`npm install` does not run Docker. `setup` builds `bangent-node:local` from the bundled Dockerfile with no host build context, then checks the installation. The sandbox includes Bash, Git, Node.js, npm, Bun, Python 3 and ripgrep. If you configured a different image, `setup` only checks it; build it yourself first. If npm omitted optional dependencies, reinstall with `npm install -g --include=optional bangent-node`.
 
-`check` initializes `~/.bangent-node/config.json` and validates Docker and local exports. Set `BANGENT_NODE_HOME` consistently **before** every command to use a different dedicated directory. The directory must be private (0700); the Node refuses unsafe `credentials.json` permissions (use 0600). The Worker keeps only hashes of pairing codes and bearer tokens. Do not copy the credentials to another machine or share a state directory. One foreground process per state directory; a new connection replaces the old one. Supervise `bangent-node start` under the same account with your normal service manager if desired. Start it after Docker and NAS mounts are available.
+To update, stop the node, run `npm install -g bangent-node@latest`, then `bangent-node setup` and `bangent-node start`. The same account and state directory keep your pairing. `npm uninstall -g bangent-node` removes the CLI, not your data, Docker image or pairing. Revoke the device before retiring it.
+
+**From source:** with Bun 1.5.0+ and Docker, run `./deploy/node/install.sh` from the checkout and put `$HOME/.local/bin` on `PATH` (or set `BANGENT_NODE_BIN`). This installs a standalone executable instead of the npm package and runs `setup`. Use `command -v bangent-node` and `bangent-node --version` to check which installation is active.
+
+`setup` and `check` initialize `~/.bangent-node/config.json` and validate Docker and local exports. Set `BANGENT_NODE_HOME` consistently **before** every command to use a different dedicated directory. The directory must be private (0700); the Node refuses unsafe `credentials.json` permissions (use 0600). The Worker keeps only hashes of pairing codes and bearer tokens. Do not copy the credentials to another machine or share a state directory. One foreground process per state directory; a new connection replaces the old one. Supervise `bangent-node start` under the same account with your normal service manager if desired. Start it after Docker and NAS mounts are available.
 
 ## Choose a device and run a job
 

@@ -1,4 +1,6 @@
 import { join } from 'node:path'
+import dockerfile from '../../../deploy/node/Dockerfile' with { type: 'text' }
+import { defaults } from './config'
 import type { Config } from './config'
 import type { Mount } from './storage'
 
@@ -24,9 +26,15 @@ async function docker(...args: Array<string>): Promise<string> {
 export class Docker implements Sandbox {
   constructor(private readonly config: Config) {}
 
-  async verify(): Promise<void> {
+  async verify(buildDefault = false): Promise<void> {
     if (process.getuid?.() === 0) { throw new Error('Start the node as a non-root Docker user.') }
     if (await docker('info', '--format', '{{.OSType}}') !== 'linux') { throw new Error('Use a Linux Docker engine.') }
+    if (buildDefault && this.config.image === defaults.image) {
+      const build = Bun.spawn(['docker', 'build', '--tag', defaults.image, '-'], {
+        stdin: new TextEncoder().encode(dockerfile), stdout: 'inherit', stderr: 'inherit',
+      })
+      if (await build.exited !== 0) { throw new Error('Docker build failed.') }
+    }
     await docker('image', 'inspect', '--format', '{{.Id}}', this.config.image)
   }
 

@@ -1,0 +1,29 @@
+{
+  "name": "bangent-node",
+  "version": "0.1.0",
+  "description": "Connect your own Docker host to a self-hosted Bangent Worker.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/markbang/bangent.git",
+    "directory": "packages/node"
+  },
+  "homepage": "https://github.com/markbang/bangent/blob/main/docs/node.md",
+  "bugs": "https://github.com/markbang/bangent/issues",
+  "engines": { "node": "^22.19.0 || >=24.0.0" },
+  "os": ["linux", "darwin"],
+  "cpu": ["x64", "arm64"],
+  "bin": { "bangent-node": "bin.cjs" },
+  "files": ["bin.cjs", "dist/cli.js", "dist/LICENSE"],
+  "scripts": {
+    "prepack": "bun build --target=bun ../src/cli.ts --outfile dist/cli.js && cp ../../../LICENSE dist/LICENSE"
+  },
+  "optionalDependencies": {
+    "@oven/bun-darwin-aarch64": "1.5.0",
+    "@oven/bun-darwin-x64-baseline": "1.5.0",
+    "@oven/bun-linux-aarch64": "1.5.0",
+    "@oven/bun-linux-aarch64-musl": "1.5.0",
+    "@oven/bun-linux-x64-baseline": "1.5.0",
+    "@oven/bun-linux-x64-musl-baseline": "1.5.0"
+  }
+}
