@@ -17,7 +17,17 @@
 
 网关负责所有者认证、写请求的 CSRF 校验和可信读取头。不要将对象或 RPC 方法直接暴露给客户端。转发请求到 `RUNTIMES.getByName(id).fetch(request)` 时保留原始 `/api/sessions/:id` 路径。对已授权公开的分享链接，只使用 `shared()`。分享或归档状态变化后调用 `refresh()`，停止正在执行的任务并暂停定时提醒；对话恢复为未归档私聊后再重新调度。
 
-网关从 `catalog(env, custom)` 选择新对话的模型。通过[网页设置](cloudflare.zh-CN.md#在网页配置模型)添加兼容 OpenAI Responses、Chat Completions、Anthropic Messages 或 Gemini 的供应商，也可以继续使用 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`。`Computer.context(id)` 提供模型引用和配置版本，不含凭据。运行时仅在版本变化或冷启动时通过私有 `Computer.customProviders()` 读取配置。密钥仅在 HTTPS 请求头中注入，禁止重定向。正在运行的工具轮次沿用原配置；已移除的模型不会被静默替换，后续提交返回 `409 model-unavailable`，需要手动选模型。
+通过[网页设置](cloudflare.zh-CN.md#在网页配置模型)添加兼容 OpenAI Responses、Chat Completions、Anthropic Messages 或 Gemini 的供应商，也可以继续使用 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`。自定义密钥仅在 HTTPS 请求头中注入，禁止重定向。
+
+### 模型设置
+
+网关从 `catalog(env, custom, overrides)` 选择新对话的模型和思考等级。`Computer.context(id)` 返回 `model`、`thinking` 和 `providerRevision`，不含凭据。供应商或模型设置变化时都要更新版本。运行时在冷启动或版本变化时通过私有 `Computer.customProviders()` RPC 读取 `{ revision, providers, overrides? }`。正在运行的工具轮次沿用原配置，空闲后再切换。已移除的模型不会被静默替换，后续提交返回 `409 model-unavailable`，需要手动选模型。
+
+每项设置按 `provider/id` 精确匹配，内置模型也适用。例如 `{"lab/new/model":{"thinkingLevels":["off","low","high"],"thinkingLevel":"low","contextWindow":4096,"maxTokens":128}}` 只调整 `lab` 供应商的 `new/model`。
+
+- `thinkingLevels` 替换支持的等级集合。可从 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 中选一项或多项；`["off"]` 表示关闭思考。保留 Pi 原生请求映射。Gemini 没有原生 `max` 映射时，显式启用的 `max` 会映射到 `xhigh`。
+- `thinkingLevel` 可以单独设置。Pi 会把默认值（未设置时为 `medium`）调整到支持的等级。新对话和切换模型时，未指定有效等级就用该默认值。已有和恢复的对话保留仍然有效的独立选择，不再支持的等级回退到当前默认值。
+- `contextWindow` 控制 Pi Durable 自动压缩和 `/stats` 的 `contextUsage`（当前上下文，不是累计用量）。小窗口按比例降低压缩阈值和请求预留量，最低支持 4,096 tokens。`maxTokens` 限制输出，也受可用空间和供应商约束；OpenAI Responses 要求输出预算至少为 16 tokens。
 
 `BANGENT_PROVIDER=fake` 仅供测试，选择 `fake/fake`。它可以调用真实工具，不要在对外部署中启用。不要将模型密钥或 `GITHUB_TOKEN` 放入工作区或执行节点环境。
 

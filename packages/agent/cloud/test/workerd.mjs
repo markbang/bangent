@@ -2,6 +2,7 @@ import { build } from 'esbuild'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { githubFixture } from './github.mjs'
 import { providerChecks, providerFixture } from './providers.mjs'
+import { tuningChecks, tuningFixture } from './tuning.mjs'
 
 const bundle = await build({
   entryPoints: ['cloud/test/worker.ts'], bundle: true, platform: 'neutral', mainFields: ['module', 'main'],
@@ -168,6 +169,7 @@ try {
   ].map(row => JSON.stringify(row)).join('\n')
   await json(`${legacy}/restore`, { jsonl })
   check((await json(`${legacy}?compact=1&openui=2&collections=1`)).view.messages[0].originalReplyId === originalReplyId, 'owner handle')
+  check((await json(`${legacy}/stats`)).contextUsage.tokens > 0, 'estimate legacy context without provider usage')
   check(!(await json(legacy)).view.messages[0].originalReplyId, 'legacy handle not projected by default')
   check((await json(`${legacy}/original-reply`, { originalReplyId })).text === 'withheld source', 'recover original')
   check((await mf.dispatchFetch(`https://test.invalid${legacy}/original-reply`, { method: 'POST', body: JSON.stringify({ originalReplyId }) })).status === 403, 'owner only')
@@ -202,10 +204,12 @@ try {
   options.outboundService = providerFixture
   await restart()
   await providerChecks({ send, json, check, until, answer, restart })
-  options.bindings = { OPENAI_API_KEY: 'fixture-only', ANTHROPIC_API_KEY: 'fixture-only', GEMINI_API_KEY: 'fixture-only' }
+  options.outboundService = tuningFixture
+  options.bindings = { OPENAI_API_KEY: 'sk-fixture-only', ANTHROPIC_API_KEY: 'fixture-only', GEMINI_API_KEY: 'fixture-only' }
   await restart()
   const mixed = (await json(`${path}/choices`)).models
   check(['openai', 'anthropic', 'google', 'custom-0'].every(id => mixed.some(model => model.provider === id)) &&
     !JSON.stringify(mixed).includes('fixture-only'), 'built-in Worker bindings coexist with custom models')
   process.stdout.write('workerd: built-in and custom provider coexistence OK\n')
+  await tuningChecks({ send, json, check, until, answer, restart })
 } finally {await mf.dispose()}

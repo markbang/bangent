@@ -17,7 +17,17 @@ Export `RuntimeDO` from [`packages/agent/cloud/index.ts`](../packages/agent/clou
 
 The gateway authenticates the owner, enforces CSRF on writes and sets trusted reader headers. Never expose the object or its RPC methods directly to clients. Forward the original `/api/sessions/:id` path to `RUNTIMES.getByName(id).fetch(request)`. For authorized public links, use only `shared()`. Call `refresh()` after a share or archive change to stop active work and suspend alarms for follow-ups, or to re-arm them when the chat is private and active again.
 
-The gateway selects a new chat's model from `catalog(env, custom)`. Use [Web settings](cloudflare.md#connect-a-model-in-web) for OpenAI Responses, Chat Completions, Anthropic Messages or Gemini endpoints. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` remain optional. `Computer.context(id)` carries the model reference and configuration revision, never credentials. On cold start or revision change the runtime loads the configuration through private `Computer.customProviders()` RPC. Custom secrets are applied only to HTTPS headers; redirects are disabled. Active tool rounds finish with their original configuration. A removed model is not silently replaced: new submissions return `409 model-unavailable` until you select another model.
+Use [Web settings](cloudflare.md#connect-a-model-in-web) for OpenAI Responses, Chat Completions, Anthropic Messages or Gemini endpoints. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` remain optional. Custom secrets are applied only to HTTPS headers; redirects are disabled.
+
+### Model settings
+
+The gateway selects a new chat's model and thinking level from `catalog(env, custom, overrides)`. `Computer.context(id)` returns `model`, `thinking` and `providerRevision`, never credentials. Change the revision for provider **or** model edits. On cold start or a revision change the runtime reads `{ revision, providers, overrides? }` through private `Computer.customProviders()` RPC. Running tool rounds keep their original configuration until idle. A removed model is not silently replaced: new submissions return `409 model-unavailable` until you select another model.
+
+Each override applies to one exact `provider/id` key, including built-in models. For example, `{"lab/new/model":{"thinkingLevels":["off","low","high"],"thinkingLevel":"low","contextWindow":4096,"maxTokens":128}}` tunes model `new/model` on `lab` alone.
+
+- `thinkingLevels` replaces the supported set. Use any nonempty subset of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; `["off"]` disables thinking. Pi keeps native wire mappings. Gemini maps an explicitly enabled `max` to `xhigh` when no native mapping exists.
+- `thinkingLevel` can be set independently. Pi fits the default (otherwise `medium`) to the supported set. New chats and model switches use this default unless given a valid selection. Existing and restored chats keep valid choices; unsupported choices fall back to the current default.
+- `contextWindow` drives Pi Durable's automatic compaction and the `contextUsage` field of `/stats` (active context, not lifetime tokens). For small windows the runtime scales compaction thresholds and request headroom down to support 4,096 tokens. `maxTokens` limits output, subject to available space and provider constraints. OpenAI Responses requires at least 16 output tokens.
 
 `BANGENT_PROVIDER=fake` selects `fake/fake` for tests only. It can invoke real tools; do not enable it on a public deployment. Neither model keys nor `GITHUB_TOKEN` belong in the workspace or node environment.
 

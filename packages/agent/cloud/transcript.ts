@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
+import type { Message } from '@earendil-works/pi-ai'
 import { CompactionEntry, defineDoc, defineEntry } from '@earendil-works/pi-durable'
 import type { Conversation, EntryRecord, EntryDraft } from '@earendil-works/pi-durable';
 import type { AgentMessage, AssistantMessage, BashExecutionMessage, PromptAnswer, SharedSession, SessionStats, TokenTotals } from '@bangent/protocol'
@@ -29,6 +30,15 @@ export function textOf(message: AgentMessage) {
 export function terminalEntry(message: BashExecutionMessage): EntryDraft {
   const content = `Terminal command: ${message.command}\nExit: ${message.exitCode ?? 'interrupted'}\n${message.output}`
   return { kind: 'bangent.bash', data: message, ...(!message.excludeFromContext && { model: [{ role: 'user', content, timestamp: message.timestamp }] }) }
+}
+
+// Legacy JSONL can omit usage. Pi's context and compaction estimators use zero to mean unmeasured.
+export function withUsage(message: Message): Message {
+  if (message.role !== 'assistant' || message.usage) {return message}
+  return { ...message, usage: {
+    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  } }
 }
 
 export function tokens(usage: NonNullable<Extract<AgentMessage, { role: 'assistant' }>['usage']>): TokenTotals {

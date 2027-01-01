@@ -1,30 +1,33 @@
+import type { ModelTunings } from '@bangent/protocol'
 import { DurableObject } from 'cloudflare:workers'
 import { RuntimeDO, catalog, probeProvider } from '../index'
 import type { CustomProvider } from '../index'
 import type { Computer, Env, SessionContext } from '../contracts'
 
 export { RuntimeDO }
+type Configuration = { providers: Array<CustomProvider>; overrides?: ModelTunings; thinking?: string }
+type Snapshot = Configuration & { revision: string }
 type TestEnv = Omit<Env, 'COMPUTER'> & { RUNTIMES: DurableObjectNamespace<RuntimeDO>; COMPUTER: DurableObjectNamespace<ComputerDO> }
 
 export class ComputerDO extends DurableObject implements Computer {
   async changeDefault(id: string, change: Parameters<Computer['changeDefault']>[1]) {await this.ctx.storage.put(`pref:${id}`, change)}
   async saveBrief(id: string, previous: string, body: string) {await this.ctx.storage.put(`brief:${id}`, { previous, body })}
-  async configure(providers: Array<CustomProvider>) {
+  async configure(settings: Configuration) {
     const revision = crypto.randomUUID()
-    await this.ctx.storage.put('settings', { revision, providers })
+    await this.ctx.storage.put('settings', { ...settings, revision })
     return revision
   }
   async customProviders() {
-    const settings = await this.ctx.storage.get<{ revision: string; providers: Array<CustomProvider> }>('settings')
+    const settings = await this.ctx.storage.get<Snapshot>('settings')
     if (!settings) {throw new Error('Unexpected provider read')}
     await this.ctx.storage.put('reads', (await this.ctx.storage.get<number>('reads') ?? 0) + 1)
     return settings
   }
   async context(id: string): Promise<SessionContext> {
-    const settings = await this.ctx.storage.get<{ revision: string; providers: Array<CustomProvider> }>('settings')
+    const settings = await this.ctx.storage.get<Snapshot>('settings')
     const first = settings?.providers[0]
     const model = first ? { provider: first.id, id: first.models[0] } : { provider: 'fake', id: 'fake' }
-    return { session: { id, cwd: '/projects/demo', project: 'demo', title: 'Test' }, model, providerRevision: settings?.revision, memory: 'remember this', capture: `test-context-${id}`, brief: { revision: '1', body: 'project brief' } }
+    return { session: { id, cwd: '/projects/demo', project: 'demo', title: 'Test' }, model, thinking: settings?.thinking, providerRevision: settings?.revision, memory: 'remember this', capture: `test-context-${id}`, brief: { revision: '1', body: 'project brief' } }
   }
   async digest(id: string, since: number) {
     const at = await this.ctx.storage.get<number>('reply-at') ?? Date.now() - 1000
@@ -74,8 +77,12 @@ export class ComputerDO extends DurableObject implements Computer {
 export default {
   async fetch(request: Request, env: TestEnv) {
     const path = new URL(request.url).pathname
-    if (path === '/catalog') {return Response.json(catalog(env, request.method === 'POST' ? await request.json() : []))}
-    if (path === '/configure') {return Response.json(await env.COMPUTER.getByName('owner').configure(await request.json()))}
+    if (path === '/catalog' || path === '/configure') {
+      const input = request.method === 'POST' ? await request.json<Configuration | Array<CustomProvider>>() : []
+      const settings: Configuration = Array.isArray(input) ? { providers: input } : input
+      if (path === '/catalog') {return Response.json(catalog(env, settings.providers, settings.overrides))}
+      return Response.json(await env.COMPUTER.getByName('owner').configure(settings))
+    }
     if (path === '/probe') {
       const signal = new URL(request.url).searchParams.has('aborted') ? AbortSignal.abort() : AbortSignal.timeout(5000)
       return Response.json(await probeProvider(await request.json(), signal))
