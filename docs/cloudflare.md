@@ -40,6 +40,18 @@ Existing `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` bindings sti
 
 With multiple accounts, set the same `CLOUDFLARE_ACCOUNT_ID` before creating the bucket, deploying or changing secrets. For local work only, put test credentials and `BANGENT_PROVIDER=fake` in an ignored `.dev.vars` and run `bun run cloud:dev`. The fake model can invoke real tools. Never enable it on a public deployment or pair production nodes to a test instance.
 
+### Adjust thinking and context per model
+
+Expand **Model parameters** below **Settings → Default model**. Pick a model without changing the default. Match the context window (4,096–10,000,000 tokens) and maximum output to your provider, enable supported thinking levels and choose a default from that list. Save or restore defaults separately for each provider and model ID. New chats use the default level, existing chats keep a still-valid choice, and running turns finish with their original settings. The window affects automatic compaction; increasing it cannot raise an upstream limit. See [Runtime](runtime.md).
+
+## Use environment variables across projects and devices
+
+1. Upgrade `bangent-node` to 0.3.0 or later on each trusted compute device and restart it. Keep the pairing. Once variables are configured, automatic scheduling skips older clients. Choosing one explicitly blocks execution rather than changing devices or dropping variables.
+2. Open **Settings → Global environment variables → Add variable**. For GitHub CLI, for example, enter `GH_TOKEN` and paste a dedicated, least-privilege token into the value field, never into chat or command text. Each execution environment needs `gh` installed and network access to GitHub. The default Docker image lacks `gh` and networking is off by default.
+3. Switch projects or devices and run `gh api user --jq .login` in the terminal to check the account without printing the token. You can replace or remove a saved value, not read it back. Changes apply to the next new command, not to values already delivered.
+
+**Commands in every project, their child processes and the assigned device can read plaintext values.** Trust the devices and code you run. Literal output masking cannot prevent file writes or deliberate disclosure. Up to 32 variables are supported, with single-line values of 1–4,096 bytes and some system names reserved. Computer encrypts them separately from project backups. Keep the private R2 object `private/command-key-v1`. The Worker's `GITHUB_TOKEN` for CI watches is never automatically forwarded. See the [node guide](node.md).
+
 ## Two-device acceptance test
 
 1. Leave all nodes off. Ask Pi to create `notes/hello.md`, edit a line and preview it on your phone. Read it from a new private chat in the same project.

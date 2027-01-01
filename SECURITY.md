@@ -12,4 +12,8 @@ On [Cloudflare](docs/cloudflare.md), use a random one-time `BANGENT_SETUP_TOKEN`
 
 使用 [Cloudflare](docs/cloudflare.zh-CN.md) 时，新部署用随机的一次性 `BANGENT_SETUP_TOKEN` 初始化，已有实例保留原登录密钥。不要在对话中发送初始化凭证、密码或 API Key。仅接入可信的 HTTPS 供应商，它会收到提示词，也可能看到私有历史和工具结果。自定义 API Key 和请求头值使用 AES-GCM 加密存入 Computer 的 SQLite，密钥另存于私有 R2。这能保护单独导出的数据库，不能防范能访问两处存储或运行中 Worker 的管理员。Cloudflare、模型服务和已配对设备都能接触各自处理的数据；传输使用 TLS，并非端到端加密。不要公开 R2 桶。**只向你愿意授予本机账号权限的 Worker 授权主机执行。** 命令可访问该账号的文件、凭据（包括节点配对信息）和网络，不限于工作区或勾选的目录。建议使用专用账号，需要隔离时选用 Docker 模式或独立虚拟机。移除存储前先迁回文件。撤销不会抹除本地副本或撤回已分派的命令。请独立保护备份。
 
+Global command variables are an explicit grant to **all projects**. Their values are encrypted in SQLite with a separate private R2 key, but the assigned device, commands and child processes can read them in both host and Docker modes. Literal output masking is not isolation: files, transformed output or network requests may disclose values. Use narrowly scoped tokens and revoke them at the issuer if exposed. Never put Worker or provider credentials in command variables.
+
+全局命令变量是对**所有项目**的显式授权。变量值加密保存在 SQLite，密钥独立存于私有 R2，但无论主机还是 Docker 模式，接单设备、命令和子进程都能读取明文。输出中的原文遮盖不等于隔离，文件、变形后的输出或网络请求仍可能泄露变量。请使用权限最小的专用令牌，泄露后到签发方撤销。不要把 Worker 或模型供应商凭据填入命令变量。
+
 A shared session link shows current and future user and assistant text until you revoke it. It does not grant access to tool logs, attachments or project files. / 分享链接在撤销前可阅读已有和后续的用户及助手文本，但不能访问工具日志、附件或项目文件。
