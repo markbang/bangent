@@ -1,4 +1,4 @@
-import { maxSlots, storageId } from './wire'
+import { storageId } from './wire'
 import type { Job, Profile, Rejection, Selection, Storage } from './wire'
 
 export type Device = { id: string; tokenHash: string; seen: number; connection?: string; profile?: Profile }
@@ -11,6 +11,7 @@ export type RecordOfJob = {
   renewed: number
   watcher?: string
   sessionId?: string
+  auto?: { environment: boolean; piHome: boolean }
   slot?: number
   gpu?: boolean
   storage?: Array<string>
@@ -21,8 +22,8 @@ export function id(value: string): boolean {
 }
 
 export function parseProfile(input: Profile): Profile {
-  const slots = input.slots ?? 1
-  if (!Number.isInteger(slots) || slots < 1 || slots > maxSlots) { throw new Error('Invalid concurrency') }
+  const { slots = 1 } = input
+  if (slots !== null && (!Number.isSafeInteger(slots) || slots < 1)) { throw new Error('Invalid concurrency') }
   const { name, platform, arch, executor = 'docker', environment = false, piHome = false, gpu, storage } = input
   if (!id(name) || !id(platform) || !id(arch) || (executor !== 'host' && executor !== 'docker') || typeof gpu !== 'boolean'
     || typeof piHome !== 'boolean' || typeof environment !== 'boolean' || !Array.isArray(storage) || storage.length > 16 || new Set(storage.map((store) => store.id)).size !== storage.length) {
@@ -41,13 +42,13 @@ export function parseProfile(input: Profile): Profile {
   return { slots, name, platform, arch, executor, environment, piHome, gpu, storage: stores }
 }
 
-type Requirements = Selection & { environment?: boolean; piHome?: boolean }
+export type Requirements = Selection & { environment?: boolean; piHome?: boolean }
 
 // Narrow the whole pool one requirement at a time. A busy compatible device
 // must not look like an upgrade problem just because a legacy node is idle.
 export function pickDevice(devices: Array<Device>, selection: Requirements, availability?: {
   online(device: Device): boolean
-  busy(device: Device): boolean
+  choose(pool: Array<Device>): Device
 }): Device | Rejection {
   let pool = selection.nodeId ? devices.filter(d => d.id === selection.nodeId) : devices
   if (!pool.length) { return { rejected: selection.nodeId ? 'selection' : 'unpaired' } }
@@ -69,7 +70,7 @@ export function pickDevice(devices: Array<Device>, selection: Requirements, avai
     pool = pool.filter(d => d.profile?.environment === true)
     if (!pool.length) { return { rejected: 'environment-version' } }
   }
-  return pool.find(d => !availability?.busy(d)) ?? { rejected: 'busy' }
+  return availability ? availability.choose(pool) : pool[0]
 }
 
 export function compatible(device: Device, selection: Requirements): boolean {

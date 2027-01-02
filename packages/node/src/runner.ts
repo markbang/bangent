@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { decode, validCommandEnvironment } from '../../relay/src/wire'
 import type { Entry, Launch, Operation } from '../../relay/src/wire'
@@ -37,6 +37,17 @@ export class Runner {
   }
 
   forSlot(slot: number): Runner { return new Runner(this.home, this.executor, this.storage, slot) }
+
+  async savedSlots(): Promise<Array<number>> {
+    const slots: Array<number> = []
+    for (const file of await readdir(this.home)) {
+      const match = /^active(?:-([1-9]\d*))?\.json$/.exec(file)
+      if (!match) { continue }
+      const slot = Number(match[1] ?? 0)
+      if (Number.isSafeInteger(slot)) { slots.push(slot) }
+    }
+    return slots
+  }
 
   async #previous(): Promise<Journal | undefined> {
     if (!await Bun.file(this.#journal).exists()) { return }

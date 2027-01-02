@@ -5,8 +5,9 @@ export type Upload = { path: string; data: string }
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
 export type Storage = { id: string; kind: 'volume'; quotaBytes: number; readOnly: false }
   | { id: string; kind: 'directory'; readOnly: boolean }
-export const maxSlots = 16
-export type Profile = { slots?: number; name: string; platform: string; arch: string; executor?: 'host' | 'docker'; environment?: boolean; piHome?: boolean; gpu: boolean; storage: Array<Storage> }
+// Missing on single-task clients; null explicitly opts in to dynamic slots.
+export function slotLimit(slots?: number | null): number { return slots === null ? Infinity : slots ?? 1 }
+export type Profile = { slots?: number | null; name: string; platform: string; arch: string; executor?: 'host' | 'docker'; environment?: boolean; piHome?: boolean; gpu: boolean; storage: Array<Storage> }
 export type Selection = { nodeId: string | null; gpu: boolean; storage: Array<string> }
 export type RunInput = { sessionId?: string; project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
 // Only definite pre-dispatch failures. An RPC exception is not proof the command didn't run.

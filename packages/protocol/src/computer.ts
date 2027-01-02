@@ -11,7 +11,7 @@ export type Device = {
   gpu: boolean
   online: boolean
   busy: boolean
-  slots?: number
+  slots?: number | null
   running?: number
   lastSeen: number
   storage: Array<
@@ -45,7 +45,7 @@ export type NodeActivity = {
   state: 'queued' | 'starting' | 'running' | 'stopping'
   node?: string
   online: boolean
-  slots: number
+  slots: number | null
   running: number
   position: number
   metrics?: ResourceSample & { total: number }

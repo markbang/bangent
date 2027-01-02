@@ -1,7 +1,7 @@
 import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
-import { maxSlots, storageId } from '../../relay/src/wire'
+import { storageId } from '../../relay/src/wire'
 import type { Profile, Storage } from '../../relay/src/wire'
 
 export type ExecutorMode = 'host' | 'docker'
@@ -12,7 +12,7 @@ export type Config = {
   image: string
   network: 'none' | 'bridge'
   gpu?: string
-  maxConcurrentTasks: number
+  maxConcurrentTasks?: number
   cpus: number
   memoryMiB: number
   roots: Array<string>
@@ -20,7 +20,7 @@ export type Config = {
 }
 export const defaults: Config = {
   name: `${process.platform}-${process.arch}`, image: 'bangent-node:local', network: 'none',
-  maxConcurrentTasks: 2, cpus: 2, memoryMiB: 2048, roots: [], storage: [],
+  cpus: 2, memoryMiB: 2048, roots: [], storage: [],
 }
 
 export function hash(text: string | Uint8Array): string {
@@ -130,8 +130,9 @@ export async function loadConfig(home: string): Promise<Config> {
   const value: unknown = JSON.parse(await readFile(path, 'utf8'))
   if (!value || typeof value !== 'object' || Array.isArray(value)) { throw new Error('Invalid config.json') }
   const config = { ...defaults, ...value }
-  if (!Number.isInteger(config.maxConcurrentTasks) || config.maxConcurrentTasks < 1 || config.maxConcurrentTasks > maxSlots) {
-    throw new Error(`maxConcurrentTasks must be an integer between 1 and ${maxSlots}.`)
+  const limit = config.maxConcurrentTasks
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
+    throw new Error('Omit maxConcurrentTasks or set it to a positive integer.')
   }
   if (typeof config.name !== 'string' || !config.name || config.name.length > 128 || /\p{Cc}/u.test(config.name)
     || typeof config.image !== 'string' || !/^[\w][\w./:@-]*$/.test(config.image) || !['none', 'bridge'].includes(config.network)
@@ -147,5 +148,5 @@ export function profile(config: Config, executor: ExecutorMode = 'docker'): Prof
   const storage = config.storage.map((s): Storage => s.kind === 'volume'
     ? { id: s.id, kind: 'volume', quotaBytes: s.quotaBytes, readOnly: false }
     : { id: s.id, kind: 'directory', readOnly: true })
-  return { slots: config.maxConcurrentTasks, name: config.name, platform: process.platform, arch: process.arch, executor, environment: true, piHome: true, gpu: !!config.gpu, storage }
+  return { slots: config.maxConcurrentTasks ?? null, name: config.name, platform: process.platform, arch: process.arch, executor, environment: true, piHome: true, gpu: !!config.gpu, storage }
 }

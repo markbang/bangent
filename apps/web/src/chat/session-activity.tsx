@@ -86,7 +86,10 @@ function Activity({ rows }: { rows: Array<Trend> }) {
   }>
     <div {...props(styles.panel)}>
       {rows.map(({ job: item }) => <div key={item.jobId} {...props(styles.row)}>
-        <strong>{item.node} · {status(item)}</strong><span {...props(styles.note)}>{t('activity.slots', { used: item.running, total: item.slots })}</span>
+        <strong>{item.node} · {status(item)}</strong>
+        <span {...props(styles.note)}>{item.slots === null
+          ? t('activity.count', { used: item.running })
+          : t('activity.slots', { used: item.running, total: item.slots })}</span>
       </div>)}
       {current && <>
         <span>{job.task ? t('activity.core') : source}</span>

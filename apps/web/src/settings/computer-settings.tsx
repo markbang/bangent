@@ -212,7 +212,9 @@ export function ComputerSettings({ needsEnvironment, needsHome, onHomeUnsupporte
                 <p {...props(styles.note)}>
                   {[
                     t(!node.online ? 'computer.offline' : node.busy ? 'computer.busy' : 'computer.online'),
-                    node.online && node.slots && t('activity.slots', { used: node.running ?? 0, total: node.slots }),
+                    node.online && node.slots !== undefined && (node.slots === null
+                      ? t('activity.count', { used: node.running ?? 0 })
+                      : t('activity.slots', { used: node.running ?? 0, total: node.slots })),
                     node.executor === 'host' ? t('computer.host') : node.executor && 'Docker',
                     node.platform,
                     node.arch,

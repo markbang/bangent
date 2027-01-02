@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { compatible, id, parseProfile, pickDevice, Registry } from './registry'
-import type { Device, RecordOfJob } from './registry'
-import { decode, encode, storageId, validCommandEnvironment } from './wire'
+import type { Device, RecordOfJob, Requirements } from './registry'
+import { decode, encode, slotLimit, storageId, validCommandEnvironment } from './wire'
 import type { Call, Entry, Job, MachineMessage, Metrics, Rejection, RelayMessage, RunInput, Selection, TaskUsage, Upload, Volume, PiMount } from './wire'
 
 interface Workspace {
@@ -23,7 +23,7 @@ interface Env {
   WORKSPACES: { getByName(project: string): Workspace }
   COMPUTER?: { getByName(name: string): { commandEnvironment(): Promise<Record<string, string>>; piMount(): Promise<PiMount | undefined> } }
 }
-type Connection = { metrics?: Omit<Metrics, 'tasks'> & { at: number }; nodeId: string; nonce: string; ready: boolean; manifest?: boolean; batch?: boolean; project?: string; token?: string }
+type Connection = { dispatchedAt?: number; metrics?: Omit<Metrics, 'tasks'> & { at: number }; nodeId: string; nonce: string; ready: boolean; manifest?: boolean; batch?: boolean; project?: string; token?: string }
 type PendingVolume = { id: string; resolve: (data: Uint8Array) => void; reject: (error: Error) => void }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -98,7 +98,7 @@ export class RelayDO extends DurableObject<Env> {
         const metrics = ws && attachment(ws).metrics
         const task = this.#samples.get(jobId)
         const waiting = queue.filter(r => r.job.nodeId === nodeId)
-        return { jobId, state, node: node?.profile?.name, online: !!ws, slots: node?.profile?.slots ?? 1,
+        return { jobId, state, node: node?.profile?.name, online: !!ws, slots: node?.profile?.slots === undefined ? 1 : node.profile.slots,
           running: running.filter(r => r.job.nodeId === nodeId).length, position: waiting.indexOf(record) + 1,
           task: ws && task && Date.now() - task.at < 8000 ? task : undefined,
           metrics: metrics && Date.now() - metrics.at < 8000 ? metrics : undefined }
@@ -190,12 +190,39 @@ export class RelayDO extends DurableObject<Env> {
   #slot(device: Device, project: string, needs: Pick<Selection, 'gpu' | 'storage'>, running: Array<RecordOfJob>): number | undefined {
     if (this.#volumes.has(device.id) || running.some(r => r.job.project === project)) { return }
     const local = running.filter(r => r.job.nodeId === device.id)
-    const slots = device.profile?.slots ?? 1
+    const limit = slotLimit(device.profile?.slots)
     // A legacy receipt has no resource list. Keep that job exclusive until it finishes.
-    if (local.length >= slots || local.some(r => !r.storage || (needs.gpu && r.gpu) || r.storage.some(key => needs.storage.includes(key)))) { return }
-    for (let slot = 0; slot < slots; slot++) {
-      if (!local.some(r => (r.slot ?? 0) === slot)) { return slot }
-    }
+    if (local.length >= limit || local.some(r => !r.storage || (needs.gpu && r.gpu) || r.storage.some(key => needs.storage.includes(key)))) { return }
+    const occupied = new Set(local.map(r => r.slot ?? 0))
+    let slot = 0
+    while (occupied.has(slot)) { slot++ }
+    return slot
+  }
+
+  #route(project: string, needs: Requirements, running: Array<RecordOfJob>, devices: Array<Device>) {
+    const now = Date.now()
+    return pickDevice(devices, needs, {
+      online: device => !!this.#online(device),
+      choose: pool => {
+        if (pool.length === 1) { return pool[0] }
+        // Count reservations as soon as they exist, before the first sample arrives.
+        // Never use stale host readings as a reason to block a runnable job.
+        const candidates = pool.map(device => {
+          const ws = this.#socket(device)
+          const info = ws && attachment(ws)
+          const sample = info?.metrics
+          const active = running.filter(r => r.job.nodeId === device.id).length
+          const pressure = active && sample && now - sample.at < 8000 ? Math.max(sample.cpu / 100, sample.used / sample.total) : undefined
+          return { device, active, pressure, last: info?.dispatchedAt ?? 0,
+            blocked: Number(this.#slot(device, project, needs, running) === undefined) }
+        })
+        const measured = candidates.filter(c => c.pressure !== undefined)
+        const fallback = measured.reduce((sum, c) => sum + (c.pressure ?? 0), 0) / (measured.length || 1)
+        candidates.sort((a, b) => a.blocked - b.blocked || a.active - b.active
+          || (a.pressure ?? fallback) - (b.pressure ?? fallback) || a.last - b.last)
+        return candidates[0].device
+      },
+    })
   }
 
   async #revoke(nodeId: string): Promise<void> {
@@ -205,6 +232,7 @@ export class RelayDO extends DurableObject<Env> {
     this.ctx.storage.kv.delete(`node:${nodeId}`)
     this.#volumes.get(nodeId)?.reject(new Error('Node revoked'))
     for (const ws of this.ctx.getWebSockets(nodeId)) { ws.close(4003, 'Revoked') }
+    this.#drain()
     for (const key of this.#db.ongoing()) {
       const record = this.#db.require(key)
       if (record.job.nodeId === nodeId && !record.committing) { await this.#interrupt(record, 'Node revoked') }
@@ -234,11 +262,7 @@ export class RelayDO extends DurableObject<Env> {
     if (defaults.storage.length && nodeId && nodeId !== defaults.nodeId) { return { rejected: 'storage' } }
     const selection = { ...defaults, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu, environment: !!environment, piHome: !!piHome }
     const running = this.#db.running()
-    const devices = this.#db.devices()
-    const online = (item: Device) => !!this.#online(item)
-    const available = pickDevice(devices, selection, { online, busy: item => this.#slot(item, project, selection, running) === undefined })
-    const device = 'rejected' in available && available.rejected === 'busy'
-      ? pickDevice(devices, selection, { online, busy: () => false }) : available
+    const device = this.#route(project, selection, running, this.#db.devices())
     if ('rejected' in device) { return device }
     const now = Date.now()
     const job: Job = { jobId, project, nodeId: device.id, state: 'starting', createdAt: now, updatedAt: now, exitCode: null }
@@ -248,6 +272,7 @@ export class RelayDO extends DurableObject<Env> {
     if (slot === undefined || queue.some(key => this.#db.require(key).job.project === project)) {
       if (queue.length >= 64) { return { rejected: 'busy' } }
       job.state = 'queued'
+      if (!selection.nodeId) { record.auto = { environment: selection.environment, piHome: selection.piHome } }
       this.#db.enqueue(record, command)
       await this.#schedule()
       return job
@@ -282,17 +307,28 @@ export class RelayDO extends DurableObject<Env> {
     const queue = this.#db.queue()
     if (!queue.length) { return }
     const running = this.#db.running()
+    const devices = this.#db.devices()
     const seen = new Set<string>()
     for (const key of queue) {
       const record = this.#db.require(key)
       const { project, nodeId } = record.job
       if (seen.has(project)) { continue }
       seen.add(project)
-      const device = this.#db.device(nodeId)
-      if (!device || !this.#online(device)) { continue }
-      const slot = this.#slot(device, project, { gpu: !!record.gpu, storage: record.storage ?? [] }, running)
-      if (slot === undefined) { continue }
+      const needs = { nodeId: record.auto ? null : nodeId, gpu: !!record.gpu, storage: record.storage ?? [], ...record.auto }
+      const device = this.#route(project, needs, running, devices)
+      if ('rejected' in device) { continue }
+      const slot = this.#slot(device, project, needs, running)
+      if (slot === undefined) {
+        // A blocked auto job need not expire with an offline provisional node.
+        if (record.auto && nodeId !== device.id) {
+          record.job.nodeId = device.id
+          this.#db.update(record)
+        }
+        continue
+      }
       const command = this.#db.dequeue(key)
+      record.job.nodeId = device.id
+      delete record.auto
       record.job.state = 'starting'
       record.renewed = Date.now()
       record.slot = slot
@@ -314,7 +350,7 @@ export class RelayDO extends DurableObject<Env> {
       const selection = { nodeId, gpu: !!record.gpu, storage: record.storage ?? [], environment: !!environment, piHome: !!piHome }
       const device = this.#db.device(nodeId)
       const connection = device && this.#online(device)
-      if (!connection || (record.slot ?? 0) >= (device.profile?.slots ?? 1) || this.#db.get(jobId)?.job.state !== 'starting') {
+      if (!connection || (record.slot ?? 0) >= slotLimit(device.profile?.slots) || this.#db.get(jobId)?.job.state !== 'starting') {
         throw new Error('Checkout cancelled')
       }
       const info = attachment(connection)
@@ -334,7 +370,7 @@ export class RelayDO extends DurableObject<Env> {
       // Persist the assignment before the only launch. A later connection may resume, never launch.
       const manifest = delta && { token: delta.token, base, removed: delta.removed }
       send(ws, { type: 'launch', slot: record.slot, jobId, project, files, manifest, batch: info.batch, command, gpu: selection.gpu, storage: selection.storage, environment, piHome })
-      if (manifest) { ws.serializeAttachment({ ...attachment(ws), project, token: manifest.token }) }
+      ws.serializeAttachment({ ...attachment(ws), dispatchedAt: Date.now(), ...(manifest && { project, token: manifest.token }) })
     } catch {
       await this.#interrupt(record, 'Workspace busy or unavailable, or node disconnected during checkout')
     }
@@ -401,6 +437,7 @@ export class RelayDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.#drain()
     for (const key of this.#db.ongoing()) {
       const record = this.#db.require(key)
       const device = this.#db.device(record.job.nodeId)
@@ -431,7 +468,6 @@ export class RelayDO extends DurableObject<Env> {
         }
       }
     }
-    this.#drain()
     if (this.#db.ongoing().length) { await this.ctx.storage.setAlarm(Date.now() + 45_000) }
   }
 
@@ -501,7 +537,7 @@ export class RelayDO extends DurableObject<Env> {
         const at = Date.now()
         ws.serializeAttachment({ ...info, metrics: { at, cpu, used, total } })
         const tasks = message.sample.tasks
-        if (!Array.isArray(tasks) || tasks.length > (device.profile?.slots ?? 1)) { return }
+        if (!Array.isArray(tasks) || tasks.length > slotLimit(device.profile?.slots)) { return }
         for (const task of tasks) {
           if (!task || !id(task.jobId) || !Number.isFinite(task.cpu) || task.cpu < 0 || task.cpu > 1_000_000
             || !Number.isSafeInteger(task.used) || task.used < 0) { continue }

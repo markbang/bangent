@@ -107,8 +107,8 @@ async function main(): Promise<void> {
       }
       return
     }
-    failure = msg('Check config.json, maxConcurrentTasks (1–16), storage roots and permissions. Use absolute, non-overlapping directories.',
-      '请检查 config.json、maxConcurrentTasks（1–16）、存储目录和权限，使用互不重叠的绝对路径。')
+    failure = msg('Check config.json, optional maxConcurrentTasks (positive integer), storage roots and permissions. Use absolute, non-overlapping directories.',
+      '请检查 config.json、可选的 maxConcurrentTasks（正整数）、存储目录和权限，使用互不重叠的绝对路径。')
     const config = await loadConfig(home)
     failure = msg('Pair first. Check credentials.json ownership and mode 0600.', '请先配对，检查 credentials.json 的所有者和权限（0600）。')
     const auth = await Bun.file(path).exists() ? await credentials(home) : undefined

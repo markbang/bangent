@@ -252,9 +252,97 @@ test('owner variables follow new jobs across projects and devices, never receipt
   expect(second.docker.starts).toHaveLength(1)
 }, 20_000)
 
-test('parallel slots resume independently; FIFO waits for the shared checkout without blocking other projects', async () => {
+test('default node has no slot ceiling and resumes sparse receipts above the former limit', async () => {
   await using env = await fixture()
   const node = await env.machine()
+  const { docker } = node
+  for (let i = 0; i < 17; i++) {
+    expect(await env.json('/start', { ...input(`job${i}`), project: `project${i}`, sessionId: 'load' })).toMatchObject({ state: 'running' })
+  }
+  await eventually(() => docker.starts.length === 17)
+  expect(await env.json('/api/nodes')).toMatchObject({ nodes: [{ running: 17, slots: null }] })
+  const high = docker.starts.find(task => task.slot === 16)
+  assert(high)
+  for (const task of docker.starts) { if (task !== high) { docker.codes.set(task.name, 0) } }
+  await Promise.all(Array.from({ length: 16 }, (_, i) => env.completed(`job${i}`)))
+  node.controller.abort()
+  await node.task
+  node.start()
+  docker.logs.get(high.name)?.push('still running')
+  docker.codes.set(high.name, 0)
+  expect(await env.completed('job16')).toMatchObject({ output: 'still running' })
+  expect(docker.starts).toHaveLength(17)
+}, 20_000)
+
+test('auto routing spreads bursts, rotates idle ties, and never moves pinned work', async () => {
+  await using env = await fixture()
+  const a = await env.machine()
+  const b = await env.machine()
+  const start = (project: string, nodeId?: string) => env.json('/start', { ...input(project), project, nodeId })
+  await start('one')
+  await eventually(() => a.docker.starts.length + b.docker.starts.length === 1)
+  const [first, second] = a.docker.starts.length ? [a, b] : [b, a]
+  first.docker.codes.set(first.docker.starts[0].name, 0)
+  await env.completed('one')
+  expect(await start('two')).toMatchObject({ nodeId: second.auth.nodeId })
+  expect(await start('pinned', second.auth.nodeId)).toMatchObject({ state: 'running', nodeId: second.auth.nodeId })
+  expect(await start('three')).toMatchObject({ nodeId: first.auth.nodeId })
+  expect(await start('four')).toMatchObject({ nodeId: first.auth.nodeId })
+  await Promise.all(['five', 'six', 'seven', 'eight'].map(project => start(project)))
+  await eventually(() => first.docker.starts.length + second.docker.starts.length === 9)
+  expect(await env.json('/api/nodes')).toMatchObject({ nodes: [{ running: 4 }, { running: 4 }] })
+  for (const node of [a, b]) { for (const task of node.docker.starts) { node.docker.codes.set(task.name, 0) } }
+  await env.completed('eight')
+}, 20_000)
+
+test('equal job counts favor the lower live pressure over the least recently used node', async () => {
+  await using env = await fixture()
+  async function device(cpu: number, used: number) {
+    const home = await mkdtemp(join(env.root, 'stats-'))
+    await pair(home, env.origin, await env.issue())
+    const { token, nodeId } = await credentials(home)
+    const socket = new WebSocket(env.origin.replace('http:', 'ws:') + '/api/node/connect', { headers: { Authorization: `Bearer ${token}` } })
+    await new Promise<void>((resolve, reject) => {
+      socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', profile: profile(defaults) }))
+      socket.onmessage = () => resolve()
+      socket.onerror = () => reject(new Error('Connection failed'))
+    })
+    await env.json('/start', { ...input(nodeId), project: nodeId, nodeId, sessionId: nodeId })
+    socket.send(JSON.stringify({ type: 'metrics', sample: { cpu, used, total: 100, tasks: [] } }))
+    await eventually(async () => JSON.stringify(await env.json(`/api/nodes/activity?session=${nodeId}`)).includes('"metrics"'))
+    return { socket, nodeId }
+  }
+  const hot = await device(92, 30)
+  const full = await device(10, 96)
+  const cool = await device(25, 40)
+  try {
+    expect(await env.json('/start', input('routed'))).toMatchObject({ state: 'running', nodeId: cool.nodeId })
+    expect(await env.json('/start', { ...input('fixed'), project: 'fixed', nodeId: hot.nodeId })).toMatchObject({ nodeId: hot.nodeId })
+  } finally { for (const node of [hot, full, cool]) { node.socket.close() } }
+}, 20_000)
+
+test('queued auto work can use a newly available device but a pinned job stays put', async () => {
+  await using env = await fixture()
+  const a = await env.machine({ ...defaults, maxConcurrentTasks: 1 })
+  await env.json('/start', input('busy'))
+  await eventually(() => a.docker.starts.length === 1)
+  expect(await env.json('/start', { ...input('pinned'), project: 'p', nodeId: a.auth.nodeId })).toMatchObject({ state: 'queued' })
+  expect(await env.json('/start', { ...input('auto'), project: 'q' })).toMatchObject({ state: 'queued' })
+  const b = await env.machine()
+  await eventually(() => b.docker.starts.length === 1)
+  expect(await env.json('/api/nodes/jobs/auto')).toMatchObject({ state: 'running', nodeId: b.auth.nodeId })
+  expect(await env.json('/api/nodes/jobs/pinned')).toMatchObject({ state: 'queued', nodeId: a.auth.nodeId })
+  b.docker.codes.set(b.docker.starts[0].name, 0)
+  await env.completed('auto')
+  a.docker.codes.set(a.docker.starts[0].name, 0)
+  await eventually(() => a.docker.starts.length === 2)
+  a.docker.codes.set(a.docker.starts[1].name, 0)
+  await env.completed('pinned')
+}, 20_000)
+
+test('parallel slots resume independently; FIFO waits for the shared checkout without blocking other projects', async () => {
+  await using env = await fixture()
+  const node = await env.machine({ ...defaults, maxConcurrentTasks: 2 })
   const { docker } = node
   const first = { ...input('a'), sessionId: 'chat-a' }
   const second = { ...input('b'), project: 'other', sessionId: 'chat-b' }

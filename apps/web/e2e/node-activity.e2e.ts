@@ -10,7 +10,7 @@ test('session monitor follows a queued job, distinguishes job from machine total
   let phase = 'queued'
   await page.route(`**/api/nodes/activity?session=${id}`, route => {
     const at = Date.now()
-    const job = { jobId: 'job', state: phase, node: 'Laptop', online: true, slots: 2, running: 2, position: 3,
+    const job = { jobId: 'job', state: phase, node: 'Laptop', online: true, slots: null, running: 2, position: 3,
       metrics: { at, cpu: 40, used: 4 * 1024 ** 3, total: 8 * 1024 ** 3 },
       task: phase === 'running' ? { at, cpu: 125, used: 128 * 1024 ** 2 } : undefined }
     return route.fulfill({ json: { jobs: phase === 'finished' ? [] : [job] } })
@@ -22,6 +22,7 @@ test('session monitor follows a queued job, distinguishes job from machine total
   phase = 'running'
   await expect(summary).toContainText('Job CPU 125%')
   await summary.click()
+  await expect(page.getByText('Active jobs: 2')).toBeVisible()
   await expect(page.getByText('128 MiB', { exact: true }).last()).toBeVisible()
   await expect(page.getByText('Node CPU 40%')).toBeVisible()
   await expect(page.getByRole('img', { name: /Last minute/ })).toHaveCount(2)

@@ -22,9 +22,9 @@ bangent-node start
 
 ## Concurrent jobs / 并发任务
 
-With an updated Worker, Node 0.7.0 runs two projects at once by default. Set `maxConcurrentTasks` (1–16) in `~/.bangent-node/config.json` while stopped, run `bangent-node check`, then restart. Jobs sharing a project queue for the same checkout. Open the summary above the chat composer to view job CPU, memory and node totals. Docker limits are per container.
+With an updated Worker, Node 0.7.0 has no default concurrency cap across projects. Automatic routing spreads jobs across compatible devices. To remove an existing limit, omit `maxConcurrentTasks` in `~/.bangent-node/config.json`, run `bangent-node check`, then restart. Jobs sharing a project queue for the same checkout. Open the summary above the chat composer to view job CPU, memory and node totals. Docker limits are per container.
 
-配合新版 Worker，0.7.0 节点默认可同时运行两个不同项目。停止节点后在 `~/.bangent-node/config.json` 中设置 `maxConcurrentTasks`（1–16），运行 `bangent-node check` 并重启。同一项目的任务排队复用原工作区。点开会话输入框上方的摘要可查看任务 CPU、内存和整机用量。Docker 资源限制按容器计算。
+配合新版 Worker，0.7.0 节点默认不限制不同项目的并发数。自动模式会在兼容设备间分配任务。若要取消已有上限，停止节点后从 `~/.bangent-node/config.json` 删除 `maxConcurrentTasks`，运行 `bangent-node check` 并重启。同一项目的任务排队复用原工作区。点开会话输入框上方的摘要可查看任务 CPU、内存和整机用量。Docker 资源限制按容器计算。
 
 ## Command environment / 命令环境变量
 

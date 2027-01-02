@@ -1,5 +1,5 @@
 import { Monitor } from './metrics'
-import { encode, maxSlots } from '../../relay/src/wire'
+import { encode, slotLimit } from '../../relay/src/wire'
 import type { Call, Entry, Launch, MachineMessage, Operation, Profile, RelayMessage } from '../../relay/src/wire'
 import type { Credentials } from './config'
 import { detach } from './runner'
@@ -108,7 +108,9 @@ export class NodeClient {
   }
 
   async #release(leaveRunning: boolean): Promise<void> {
-    await Promise.all(Array.from({ length: maxSlots }, (_, slot) => this.#releaseSlot(slot, leaveRunning)))
+    const slots = new Set(this.#active.keys())
+    if (!leaveRunning) { for (const slot of await this.runner.savedSlots()) { slots.add(slot) } }
+    await Promise.all(Array.from(slots, slot => this.#releaseSlot(slot, leaveRunning)))
   }
 
   async #releaseSlot(slot: number, leaveRunning = false): Promise<void> {
@@ -169,9 +171,12 @@ export class NodeClient {
       this.#ready = true
       this.#metrics = message.assignments !== undefined
       const assignments = message.assignments ?? (message.active ? [message.active] : [])
-      // Reconcile all receipts, including slots removed by a local config change.
-      await Promise.all(Array.from({ length: maxSlots }, async (_, slot) => {
-        const active = assignments.find(a => (a.slot ?? 0) === slot)
+      // A restart can leave sparse receipts above a newly configured limit.
+      const assigned = new Map(assignments.map(item => [item.slot ?? 0, item]))
+      const slots = new Set([...assigned.keys(), ...this.#active.keys(), ...await this.runner.savedSlots()])
+      await Promise.all(Array.from(slots, async slot => {
+        if (!Number.isSafeInteger(slot) || slot < 0) { throw new Error('Invalid slot') }
+        const active = assigned.get(slot)
         const job = this.#active.get(slot)
         if (!active) { await this.#releaseSlot(slot); return }
         if (active.jobId === job?.jobId) {
@@ -187,7 +192,7 @@ export class NodeClient {
     if (!this.#ready) { throw new Error('Not ready') }
     if (message.type === 'launch') {
       const slot = message.slot ?? 0
-      if (!Number.isInteger(slot) || slot < 0 || slot >= (this.profile.slots ?? 1)) { throw new Error('Invalid slot') }
+      if (!Number.isSafeInteger(slot) || slot < 0 || slot >= slotLimit(this.profile.slots)) { throw new Error('Invalid slot') }
       const job = this.#active.get(slot)
       if (job?.jobId === message.jobId) { return }
       if (job) { await this.#releaseSlot(slot) }
