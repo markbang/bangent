@@ -127,8 +127,7 @@ const arrowSteps = new Map([['ArrowLeft', -7], ['ArrowRight', 7], ['ArrowUp', -1
 
 const weekdays = [0, 1, 2, 3, 4, 5, 6]
 
-function describe(date: string, day: UsageDay | undefined, t: Translate, locale: string): string {
-  const when = dayLabel(date, locale)
+function describe(when: string, day: UsageDay | undefined, t: Translate): string {
   if (!day) {return t('usageReport.noDay', { date: when })}
   return t('usageReport.day', { date: when, tokens: formatTokens(day.tokens.total), cost: costText(day.cost), calls: day.calls })
 }
@@ -141,10 +140,11 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
   const scroller = useRef<HTMLDivElement>(null)
   const weeks = useMemo(() => (report ? weeksOf(report.from, report.to) : undefined), [report])
   const labels = useMemo(() => {
+    const label = dayLabel(locale)
     const byDate = new Map(report?.days.map((day) => [day.date, day]))
     const result = new Map<string, string>()
     for (const date of weeks?.flat() ?? []) {
-      if (date) {result.set(date, describe(date, byDate.get(date), t, locale))}
+      if (date) {result.set(date, describe(label(date), byDate.get(date), t))}
     }
     return result
   }, [report, weeks, t, locale])

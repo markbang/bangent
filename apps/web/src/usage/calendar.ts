@@ -59,6 +59,7 @@ export function visibleMonths(weeks: ReadonlyArray<ReadonlyArray<string | null>>
 }
 
 /** A day as the reader's language writes it, such as `Dec 2, 2026` or `2026年12月2日`. */
-export function dayLabel(date: string, locale: string): string {
-  return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(at(date))
+export function dayLabel(locale: string) {
+  const format = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
+  return (date: string) => format.format(at(date))
 }

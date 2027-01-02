@@ -110,17 +110,21 @@ test.describe.configure({ mode: 'serial' })
 
 test('the new-session page creates nothing until its first message is sent', async ({ page }) => {
   const creates: Array<string> = []
+  const transcripts: Array<string> = []
   page.on('request', (request) => {
+    if (/\/message-list-[^/]+\.js$/.test(request.url())) {transcripts.push(request.url())}
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/sessions') {creates.push(request.url())}
   })
   await open(page)
   await page.reload()
   await newSessionPage(page)
   expect(creates).toEqual([])
+  expect(transcripts).toEqual([])
   await send(page, 'first words')
   await sessionReady(page)
   expect(creates).toHaveLength(1)
   await expect(lastAssistantText(page)).toHaveText('ack: first words')
+  expect(transcripts).toHaveLength(1)
 })
 
 test.describe('current-project work on touch', () => {

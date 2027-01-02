@@ -6,6 +6,19 @@ const minute = 60
 const hour = 60 * minute
 const day = 24 * hour
 
+// Reuse ICU formatters across the rail, recent sessions and clock ticks. Only two locales exist.
+const formats: Partial<Record<Locale, { day: Intl.DateTimeFormat; month: Intl.DateTimeFormat; title: Intl.DateTimeFormat }>> = {}
+function sessionFormats(locale: Locale) {
+  const language = locale === 'zh' ? 'zh-CN' : 'en-US'
+  return formats[locale] ??= {
+    day: new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }),
+    month: new Intl.DateTimeFormat(language, { year: 'numeric', month: 'long' }),
+    title: new Intl.DateTimeFormat(language, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }),
+  }
+}
+
+export const sessionMonth = (time: number, locale: Locale) => sessionFormats(locale).month.format(time)
+
 export const sessionTimeTickMs = 30_000
 
 export type SessionTimeDisplay = {
@@ -29,12 +42,12 @@ export function relativeSessionTime(updatedAt: number, now = Date.now(), t: Tran
   if (seconds < hour) {return t('time.minutes', { count: Math.floor(seconds / minute) })}
   if (seconds < day) {return t('time.hours', { count: Math.floor(seconds / hour) })}
   if (seconds < 7 * day) {return t('time.days', { count: Math.floor(seconds / day) })}
-  return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' }).format(updatedAt)
+  return sessionFormats(locale).day.format(updatedAt)
 }
 
 /** Full local timestamp for the session-time hover tooltip; call only after mount so SSR and hydration never drift across timezones. */
 export function formatSessionTimeTitle(updatedAt: number, locale: Locale = 'en'): string {
-  return new Date(updatedAt).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')
+  return sessionFormats(locale).title.format(updatedAt)
 }
 
 /**
