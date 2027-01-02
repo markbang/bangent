@@ -58,7 +58,7 @@ export class NodeClient {
         else if (ws.readyState === WebSocket.OPEN) { ws.send('ping') }
       }, 20_000)
       signal.addEventListener('abort', close, { once: true })
-      ws.onopen = () => { this.#send({ type: 'hello', profile: this.profile, manifest: true }) }
+      ws.onopen = () => { this.#send({ type: 'hello', profile: this.profile, manifest: true, batch: true }) }
       ws.onmessage = (event) => {
         if (event.data === 'pong') { lastPong = Date.now(); return }
         if (typeof event.data !== 'string') { close(); return }

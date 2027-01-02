@@ -296,6 +296,7 @@ test('one launch across reconnects; incremental checkout, rename/delete, modes a
   await mkdir(join(work, 'app', 'node_modules'), { recursive: true })
   await writeFile(join(work, 'app', 'node_modules', 'cached'), 'installed')
   await writeFile(join(work, 'app', 'empty'), '')
+  for (let i = 0; i < 140; i++) { await writeFile(join(work, 'app', `${i}.txt`), `small ${i}`) }
   await mkdir(join(work, '.git'))
   await writeFile(join(work, '.git', 'config'), 'do not copy')
   await mkdir(join(work, 'node_modules'))
@@ -331,11 +332,13 @@ test('one launch across reconnects; incremental checkout, rename/delete, modes a
   const remote = join(next.root, 'workspace')
   expect(next.gpu).toBe(true)
   expect(hash(await readFile(join(remote, 'large')))).toBe(hash(data))
+  expect(await readFile(join(remote, 'app', '139.txt'), 'utf8')).toBe('small 139')
   expect((await stat(join(remote, 'tool'))).mode & 0o111).not.toBe(0)
   expect(await Bun.file(join(remote, 'app', 'empty')).exists()).toBe(false)
   expect(await Bun.file(join(remote, 'node_modules', 'cached')).exists()).toBe(false)
   expect(await Bun.file(join(next.root, 'cache', 'local')).exists()).toBe(false)
-  expect(await env.json('/stats')).toMatchObject({ reads: 4, stages: 4 })
+  // Two batches for 141 small files, plus two chunks for the large one.
+  expect(await env.json('/stats')).toMatchObject({ reads: 5, stages: 4 })
   second.controller.abort()
   await second.task
   await env.json('/api/nodes/jobs/switch/stop', {})

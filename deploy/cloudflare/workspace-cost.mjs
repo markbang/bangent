@@ -11,7 +11,7 @@ import { WorkspaceDO } from './worker.js'
 export class Meter extends WorkspaceDO {
   constructor(ctx, env) {
     const sql = ctx.storage.sql
-    if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name='manifest'").toArray().length) {
+    if (ctx.id.name === 'old' && !sql.exec("SELECT 1 FROM sqlite_master WHERE name='manifest'").toArray().length) {
       sql.exec(\`CREATE TABLE manifest(path TEXT PRIMARY KEY,hash TEXT,size INTEGER,executable INTEGER,revision INTEGER,source TEXT);
         CREATE INDEX blobs ON manifest(hash);
         CREATE TABLE placements(hash TEXT PRIMARY KEY,kind TEXT,node TEXT,storage TEXT);
@@ -38,6 +38,11 @@ export class Meter extends WorkspaceDO {
     }
     this.ctx.storage.sql.exec('UPDATE head SET version=version+1')
   }
+  async sweep() {
+    this.ctx.storage.sql.exec('UPDATE unused SET since=0')
+    this.cost()
+    await this.alarm()
+  }
   legacyWrite() {
     this.ctx.storage.sql.exec("DELETE FROM manifest WHERE path='bulk/1/f.txt'; UPDATE head SET version=version+1")
   }
@@ -54,12 +59,18 @@ export class Meter extends WorkspaceDO {
 }
 export default {
   async fetch(request, env) {
-    const { method, args } = await request.json()
-    const ws = env.WORKSPACES.getByName('old')
+    const { method, args, scope = 'old' } = await request.json()
+    const ws = env.WORKSPACES.getByName(scope)
     try {
       if (method === 'write') args[1] = new TextEncoder().encode(args[1])
       if (method === 'stage') args[3] = new TextEncoder().encode(args[3])
-      let value = await ws[method](...args)
+      let value
+      if (method === 'legacyStages') {
+        for (const {path, data} of args[1]) await ws.stage(args[0], path, 0, Uint8Array.fromBase64(data))
+      } else {
+        value = await ws[method](...args)
+      }
+      if (method === 'readBatch') value = value.map(data => data && new TextDecoder().decode(data))
       if (value?.files && Array.isArray(value.files)) {
         value.length = value.files.length
         value.files = value.files.filter(f => !f.path.startsWith('bulk/'))
@@ -180,6 +191,8 @@ await test('Workspace: 10k legacy files, metered RPCs, atomic changes and cold r
   const legacy = await call('checkout', ['legacy'], 4)
   assert.equal(legacy.length, 10_002)
   assert.ok(!('token' in legacy))
+  assert.deepEqual(await call('readBatch', ['legacy', [note.path, '.hidden']]), [null, ''])
+  assert.equal(await call('readChunk', ['legacy', note.path, 0]), 'content')
   await call('abort', ['legacy'])
   const edit = await call('checkoutDelta', ['edit', next.token], 4)
   assert.deepEqual(edit.removed, [])
@@ -240,4 +253,53 @@ await test('Workspace: 10k legacy files, metered RPCs, atomic changes and cold r
   assert.equal((await call('piMount', [], 1000)).length, 100)
   assert.equal((await call('grep', ['old skill', '.pi'], 900, 'legacyGrep')).split('\n').length, 100)
   t.diagnostic(JSON.stringify({ migration, restart, rowsRead: costs }))
+})
+
+await test('Workspace: bounded sync writes, staged retry and atomic recovery on both node protocols', async (t) => {
+  const mf = new Miniflare(options())
+  t.after(() => mf.dispose())
+  for (const scope of ['legacy-node', 'batched']) {
+    const costs = {}
+    async function call(method, ...args) {
+      const res = await mf.dispatchFetch('https://workspace.example/', { method: 'POST', body: JSON.stringify({ scope, method, args }) })
+      const { value, error, cost } = await res.json()
+      if (error) {throw new Error(error)}
+      costs[method] = cost
+      return value
+    }
+    const entries = await Promise.all(Array.from({ length: 100 }, (_, i) => file(`dir/${i}.txt`, `add file test ${i}`)))
+    const paths = entries.map(f => f.path)
+    const data = paths.map((path, i) => ({ path, data: btoa(`add file test ${i}`) }))
+    const { version } = await call('checkout', 'job')
+    if (scope === 'batched') {
+      await assert.rejects(call('stageBatch', 'job', 1, [...data, ...data]), /Invalid/)
+      await assert.rejects(call('stageBatch', 'job', 1, [{ path: '../escape', data: '' }]), /Invalid/)
+      await assert.rejects(call('stageBatch', 'job', 1, [{ path: 'big', data: btoa('a'.repeat(512 * 1024 + 1)) }]), /too large/)
+      await call('stageBatch', 'job', 1, data)
+      await call('stageBatch', 'job', 1, data)
+      await mf.setOptions(options(true))
+      await call('cost')
+      const corrupt = [...entries.slice(0, -1), { ...entries.at(-1), hash: entries[0].hash }]
+      await assert.rejects(call('commit', 'job', version, corrupt, []), /digest mismatch/)
+      assert.equal((await call('status')).files, 0)
+    } else {
+      await call('legacyStages', 'job', data)
+    }
+    const v = await call('commit', 'job', version, entries, [])
+    const written = (costs.stageBatch ?? costs.legacyStages).written + costs.commit.written
+    assert.ok(written < (scope === 'batched' ? 550 : 850), JSON.stringify(costs))
+    assert.equal(await call('commit', 'job', version, entries, []), v)
+    await mf.setOptions(options(scope === 'legacy-node'))
+    await call('checkout', 'read')
+    assert.deepEqual(await call('readBatch', 'read', paths), paths.map((_, i) => `add file test ${i}`))
+    assert.ok(costs.readBatch.read < 250)
+    await call('stageBatch', 'read', 2, data)
+    await call('abort', 'read')
+    await call('checkout', 'delete')
+    await assert.rejects(call('commit', 'delete', v, entries, []), /Incomplete/)
+    await call('commit', 'delete', v, [], paths)
+    await call('sweep')
+    assert.ok(costs.sweep.written < 125, JSON.stringify(costs.sweep))
+    t.diagnostic(JSON.stringify({ scope, written, read: costs.readBatch.read, cleanup: costs.sweep.written }))
+  }
 })

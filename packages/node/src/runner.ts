@@ -66,7 +66,7 @@ export class Runner {
         if (fresh.environment !== undefined && !validCommandEnvironment(fresh.environment)) { throw new Error('Invalid command environment') }
         reason = 'files'
         await mkdir(join(root, 'cache'), { recursive: true })
-        await checkout(root, task.files, exchange)
+        await checkout(root, task.files, exchange, fresh.batch)
         // Never overlay the device user's home. This disposable input is outside the published checkout.
         const piHome = join(root, 'pi-home')
         await rm(piHome, { recursive: true, force: true })
@@ -96,7 +96,7 @@ export class Runner {
       await this.clean()
       signal.throwIfAborted()
       reason = 'files'
-      const diff = await publish(root, task.files, exchange)
+      const diff = await publish(root, task.files, exchange, fresh?.batch)
       signal.throwIfAborted()
       reason = 'storage'
       await this.storage.save(task.project, task.storage, root)

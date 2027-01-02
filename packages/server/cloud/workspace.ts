@@ -3,6 +3,8 @@ import { Workspace } from '@cloudflare/computer'
 import { DurableObject } from 'cloudflare:workers'
 import { isPreviewPath } from '@bangent/protocol'
 import type { DirectoryEntry } from '@bangent/protocol'
+import { batchBytes, batchFiles } from '../../relay/src/wire'
+import type { Upload } from '../../relay/src/wire'
 import { advance, checkout, ManifestCache, same } from './manifest-cache'
 import type { Change, Checkout } from './manifest-cache'
 import { initializeUsage, inline, keys, usage, UsageDelta } from './workspace-usage'
@@ -63,6 +65,14 @@ export async function digest(data: Uint8Array) {
 function record(row: FileRow): Entry {
   const { path, hash, size } = row
   return { path, hash, size, ...(row.executable && { executable: true }) }
+}
+
+function validateBatch(files: unknown): asserts files is Array<Upload> {
+  if (!Array.isArray(files) || !files.length || files.length > batchFiles || !files.every((file: unknown) =>
+    !!file && typeof file === 'object' && 'path' in file && typeof file.path === 'string' && validPath(file.path) &&
+    'data' in file && typeof file.data === 'string')) {
+    throw new Error('Invalid workspace batch')
+  }
 }
 
 function validateAddition(sql: SqlStorage, path: string) {
@@ -558,6 +568,39 @@ export class WorkspaceDO extends DurableObject<Env> {
     return this.bytes(row, offset)
   }
 
+  async readBatch(jobId: string, paths: Array<string>) {
+    this.assertWriter(jobId)
+    if (!Array.isArray(paths) || !paths.length || paths.length > batchFiles) {throw new Error('Invalid workspace batch')}
+    const files = []
+    let remaining = batchBytes
+    for (const path of paths) {
+      const row = typeof path === 'string' && this.entry(path)
+      if (!row || row.size > remaining) {throw new Error('Missing or oversized batch file')}
+      remaining -= row.size
+      // A batch must not fan out into 128 S3 requests or volume round trips.
+      const location = this.location(row.hash)
+      files.push(location.kind === 'cloud' ? await this.bytes(row, undefined, location) : null)
+    }
+    this.assertWriter(jobId)
+    return files
+  }
+
+  stageBatch(jobId: string, seq: number, files: unknown) {
+    this.assertWriter(jobId)
+    if (!Number.isSafeInteger(seq) || seq <= 0) {throw new Error('Invalid batch sequence')}
+    validateBatch(files)
+    const packed = JSON.stringify(files)
+    if (new TextEncoder().encode(packed).length > chunkSize) {throw new Error('Workspace batch too large')}
+    let remaining = batchBytes
+    for (const { data } of files) {
+      remaining -= Uint8Array.fromBase64(data).length
+      if (remaining < 0) {throw new Error('Workspace batch too large')}
+    }
+    // An empty path cannot name a file. Reuse the lease's staging cleanup and
+    // replace by frame sequence if the Relay lost an acknowledgement.
+    this.sql.exec("INSERT OR REPLACE INTO staging VALUES('',?,?)", seq, packed)
+  }
+
   stage(jobId: string, path: string, offset: number, data: Uint8Array) {
     this.assertWriter(jobId)
     if (
@@ -670,7 +713,27 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
     this.assertWriter(jobId, version)
     const local = new LocalWrites()
-    for (const file of changes) {
+    const remaining = new Map(changes.map(file => [file.path, file]))
+    if (remaining.size !== changes.length) {throw new Error('Duplicate path')}
+    let seq = 0
+    while (true) {
+      const batch = this.sql.exec<{ start: number; data: string }>(
+        "SELECT start,data FROM staging WHERE path='' AND start>? ORDER BY start LIMIT 1", seq,
+      ).toArray()[0]
+      if (!batch) {break}
+      seq = batch.start
+      const files: unknown = JSON.parse(batch.data)
+      validateBatch(files)
+      for (const { path, data } of files) {
+        this.assertWriter(jobId, version)
+        const file = remaining.get(path)
+        const bytes = Uint8Array.fromBase64(data)
+        if (!file || file.size !== bytes.length) {throw new Error('Unexpected or incomplete batch file')}
+        remaining.delete(path)
+        await this.store(file.hash, bytes, local)
+      }
+    }
+    for (const file of remaining.values()) {
       this.assertWriter(jobId, version)
       await this.store(file.hash, this.staged(file), local)
     }
