@@ -1,5 +1,5 @@
 import { ApiError, readBodyWithLimit, readJson } from '@bangent/internal/http'
-import { isPreviewPath, maxFileChecks, paths, previewFileLimit, previewTextLimit, previewType } from '@bangent/protocol'
+import { isPreviewPath, isViewerPath, maxFileChecks, paths, previewFileLimit, previewTextLimit, previewType } from '@bangent/protocol'
 import type { Hono } from 'hono'
 import type { AuthEnv } from '../src/auth/http'
 import { download } from './attachments'
@@ -60,10 +60,10 @@ export function projectRoutes(app: Hono<AuthEnv>, env: Env, index: Index, remove
     if (dir === undefined) {
       return c.json({ files: await ws.files(q, true) })
     }
-    if (dir && !isPreviewPath(dir)) {
+    if (dir && !isViewerPath(dir, 'folder')) {
       throw invalid('Invalid directory.')
     }
-    const entries = (await ws.list(dir)).filter((entry) => isPreviewPath(entry.name))
+    const entries = (await ws.list(dir)).filter((entry) => isViewerPath(dir ? `${dir}/${entry.name}` : entry.name, entry.kind))
     if (session && dir === '' && recent === '1') {
       const row = index.chat(session)
       const files = row.shared || row.archived ? [] : (await ws.recent()).filter(({ path }) => isPreviewPath(path))

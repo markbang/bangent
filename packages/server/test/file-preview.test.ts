@@ -37,6 +37,35 @@ test('the owner can browse one project before creating a chat, without starting 
   } finally { await server.close(); cleanup() }
 })
 
+test('development dot paths are browsable, searchable and previewable without exposing private siblings', async () => {
+  const base = tempBase()
+  const root = join(projectsOf(base), 'Home')
+  const visible = ['.github/workflows/ci.yml', '.gitignore', '.dockerignore', '.pi/agent/AGENTS.md', '.pi/agent/skills/build/SKILL.md',
+    '.agents/skills/review/SKILL.md', '.claude/commands/test.md', '.vscode/settings.json', 'packages/app/.pi/prompts/test.md']
+  const hidden = ['.env', '.env.local', '.git/config', '.ssh/id_ed25519', '.hidden/note.txt', '.pi/agent/auth.json',
+    '.pi/agent/models.json', '.pi/agent/web-search.json', '.pi/agent/sessions/chat.jsonl', '.agents/skills/review/.env',
+    '.github/workflows/credentials.json', '.github/keys/id_rsa', '.agents/skills/review/private.pem', '.claude/.credentials.json',
+    '.claude/projects/local/chat.jsonl', '.claude/settings.local.json', 'packages/app/.gitignore/no.txt', 'packages/app/.github']
+  for (const path of [...visible, ...hidden]) {put(join(root, path), path)}
+  const server = await boot(base)
+  try {
+    const api = createClient({ baseUrl: 'http://localhost', fetch: (input, init) => server.app.fetch(new Request(input, init)) })
+    const id = await server.session('Home')
+    const names = (await api.projectFiles.rootDirectory('Home')).entries.map(entry => entry.name)
+    expect(names.sort()).toEqual(['.agents', '.claude', '.dockerignore', '.github', '.gitignore', '.pi', '.vscode', 'packages'])
+    expect(await api.sessions.directory(id, '.github/workflows')).toEqual([{ name: 'ci.yml', kind: 'file' }])
+    expect((await api.projectFiles.directory('Home', '.pi/agent')).map(entry => entry.name)).toEqual(['skills', 'AGENTS.md'])
+    expect((await api.sessions.files(id, 'SKILL.md')).sort()).toEqual(['.agents/skills/review/SKILL.md', '.pi/agent/skills/build/SKILL.md'])
+    expect((await api.projectFiles.files('Home', '')).sort()).toEqual([...visible].sort())
+    expect(await api.sessions.checkFiles(id, [...visible, ...hidden])).toEqual(visible)
+    for (const path of visible) {expect(await (await api.projectFiles.preview('Home', path)).text()).toBe(path)}
+    for (const path of [...hidden, '.pi/agent/../agent/AGENTS.md', '.github//workflows/ci.yml', '.pi/./agent/AGENTS.md']) {
+      expect((await server.request('GET', paths.preview(id, path))).status).toBe(404)
+    }
+    expect((await server.request('GET', `${paths.files(id)}?dir=.pi/agent/sessions`)).status).toBe(400)
+  } finally { await server.close(); cleanup() }
+})
+
 test('project files require the owner, not a shared chat or a session identity, and stay inside the selected project', async () => {
   const base = tempBase()
   const root = projectsOf(base)
