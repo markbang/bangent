@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
-import { AgentDoc, Harness, createRegistry } from '@earendil-works/pi-durable'
+import { AgentDoc, Harness, LiveDoc, createRegistry } from '@earendil-works/pi-durable'
 import type { Conversation, Wake } from '@earendil-works/pi-durable';
 import { openDurableObjectSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/cloudflare'
 import type {
@@ -280,7 +280,8 @@ export class RuntimeDO extends DurableObject<Env> {
         const entry = { kind: 'bangent.input', data }
         if (action) {await this.root.admit(tx, { type: 'write', entry: { ...entry, model: [{ role: 'user', content, timestamp: Date.now() }] } })}
         else {
-          receipt.disposition = this.live.run ? 'queued' : 'started'
+          // Read the same run state as admit, not the last observer update.
+          receipt.disposition = (await tx.doc(LiveDoc, this.root.id)).run ? 'queued' : 'started'
           await this.root.admit(tx, { type: 'input', content, entry, requestId: receipt.id, whenBusy })
           chat.pending = pending
           delete chat.resultId
@@ -612,7 +613,9 @@ export class RuntimeDO extends DurableObject<Env> {
         await this.start(typeof question === 'string' ? question.slice(0, 1000) : undefined, passive)
         return await this.route(request, prompt)
       } catch (error) {
-        if (error instanceof Error && error.name === 'ConversationBusy') {return Response.json({ error: 'busy' }, { status: 409 })}
+        if (error instanceof Error && (error.name === 'ConversationBusy' || error instanceof ClientError && error.message === 'busy')) {
+          return Response.json({ error: { code: 'busy', message: 'Finish the pending operation before trying again.' } }, { status: 409 })
+        }
         if (error instanceof SyntaxError || error instanceof URIError) {return Response.json({ error: 'invalid-body' }, { status: 400 })}
         if (error instanceof ClientError && error.message === 'model-unavailable') {
           return Response.json({ error: { code: 'model-unavailable', message: 'Choose an available model before continuing this chat.' } }, { status: 409 })

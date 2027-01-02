@@ -122,11 +122,21 @@ try {
   await tool('ask', { question: 'Choice?', options: ['red', 'blue'] })
   const open = await until(snapshot, page => page.view.dialogs.length)
   const dialog = open.view.dialogs[0].id
-  check((await send(`${path}/prompt`, { text: 'wait' })).status === 409, 'busy')
+  const steer = { text: 'new direction', requestId: 'steer' }
+  const later = { text: 'after this', requestId: 'later', behavior: 'followUp' }
+  for (const body of [steer, later, steer]) {
+    check((await json(`${path}/prompt`, body)).disposition === 'queued', 'running prompt is accepted once')
+  }
   await restart()
+  const { steering, followUp } = (await snapshot()).view.queue
+  check(steering.join() === steer.text && followUp.join() === later.text, 'both queues survive restart without duplicates')
   check((await json(`${path}/workbench`)).dialog.id === dialog, 'durable UI')
   await json(`${path}/ui/${dialog}`, { value: 'blue' })
-  check(answer(await settled()).includes('blue'), 'signal resumed')
+  const resumed = await settled()
+  const replies = resumed.view.messages.filter(m => m.role === 'assistant').map(m => m.content[0]?.text)
+  check(replies.at(-2) === `Fake: ${steer.text}` && replies.at(-1) === `Fake: ${later.text}`, 'steer then follow-up: ' + JSON.stringify(replies.slice(-3)))
+  check(!resumed.view.queue.steering.length && !resumed.view.queue.followUp.length, 'queues drained')
+  check((await json(`${path}/prompt`, later)).disposition === 'queued' && !(await snapshot()).view.running, 'queued receipt replay')
   process.stdout.write('workerd: workspace and parked UI OK\n')
   await json(`${path}/bash`, { command: 'pwd', requestId: 'term' })
   const term = await settled()

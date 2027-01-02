@@ -56,6 +56,8 @@ Expand **Model parameters** below **Settings → Default model**. Pick a model w
 
 ## Two-device acceptance test
 
+While Pi works, normal sends steer the current task (`steer`). Alt+Enter on the web or the clock button on Android queues a message for after the task (`followUp`).
+
 1. Leave all nodes off. Ask Pi to create `notes/hello.md`, edit a line and preview it on your phone. Read it from a new private chat in the same project.
 2. In **Settings → Devices and storage**, generate a one-use code (10 minutes). [Install and start a node](node.md) on the first machine. Select it in the project and save. Ask Pi to run `cat notes/hello.md > result.txt; sleep 5; echo done` in the terminal. Close and reopen the page. Check the output and the committed `result.txt`.
 3. Turn off the first device. Cloud files should still preview. Pair a second device, select it for the project and run `cat result.txt`. Test Stop with `sleep 90`. Changing devices affects new jobs, not live processes. If status is uncertain, inspect the original container and external effects before retrying.
