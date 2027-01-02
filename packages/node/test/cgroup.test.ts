@@ -15,7 +15,7 @@ test('a namespaced host executor measures its 2 CPU / 4 GiB budget, not the 8 CP
     '/sys/fs/cgroup/memory.stat': 'anon 1\ninactive_file 104857600',
   }
   const before = await sample(files)
-  expect(before).toMatchObject({ cores: 2, memory: { total: 4294967296, used: 209715200 } })
+  expect(before).toMatchObject({ cores: 2, memory: { total: 4 * 1024 ** 3, used: 200 * 1024 ** 2 } })
   files['/sys/fs/cgroup/cpu.stat'] = 'usage_usec 3000000'
   const after = await sample(files)
   expect(quotaPercent(before.cpu!, after.cpu!, 2000)).toBe(50)
