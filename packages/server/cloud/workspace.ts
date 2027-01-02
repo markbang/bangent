@@ -1,17 +1,23 @@
 import { Workspace } from '@cloudflare/computer'
 import { DurableObject } from 'cloudflare:workers'
+import { isPreviewPath } from '@bangent/protocol'
 import type { DirectoryEntry } from '@bangent/protocol'
+import { advance, checkout, ManifestCache, same } from './manifest-cache'
+import type { Change, Checkout } from './manifest-cache'
+import { initializeUsage, inline, keys, usage, UsageDelta } from './workspace-usage'
 import { destination, External } from './storage'
 import type { Destination } from './storage'
 import type { Env } from './env'
 
 export const chunkSize = 1024 * 1024
 export const maxFileSize = 16 * chunkSize
-const inline = 256 * 1024
-const keys = (d: Destination) => [d.kind, d.kind === 'volume' ? d.nodeId : '', d.kind === 'volume' ? d.storage : '']
 const leaseTime = 5 * 60_000
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
-type FileRow = { path: string; hash: string; size: number; executable: number; revision: number; source: string }
+type FileRow = { path: string; hash: string; size: number; executable: number }
+type Located = FileRow & { kind: string | null; node: string | null; storage: string | null }
+const located = `SELECT m.path,m.hash,m.size,m.executable,p.kind,p.node,p.storage
+  FROM manifest m LEFT JOIN placements p ON p.hash=m.hash`
+const place = (row: Located): Destination => (row.kind ? destination(row.kind, row.node, row.storage) : { kind: 'cloud' })
 type Head = { version: number; writer: string | null; expires: number }
 
 const localDirectories = new Set(['.git', 'node_modules', '.venv', '__pycache__', '.cache'])
@@ -33,23 +39,35 @@ function record(row: FileRow): Entry {
   return { path, hash, size, ...(row.executable && { executable: true }) }
 }
 
-function validateTree(paths: Set<string>) {
-  for (const path of paths) {
-    if (!validPath(path)) {
-      throw new Error('Unsafe project path')
+function validateAddition(sql: SqlStorage, path: string) {
+  // Bind code-point offsets rather than a quadratic list of path strings.
+  const ends = []
+  let offset = 0
+  for (const char of path) {
+    if (char === '/') {
+      ends.push(offset)
     }
-    let end = path.indexOf('/')
-    while (end !== -1) {
-      if (paths.has(path.slice(0, end))) {
-        throw new Error('A file cannot contain another file')
-      }
-      end = path.indexOf('/', end + 1)
-    }
+    offset++
+  }
+  // In BINARY order the entire subtree is [path + '/', path + '0').
+  if (
+    (ends.length &&
+      sql
+        .exec(
+          'SELECT 1 FROM manifest WHERE path IN (SELECT substr(?,1,value) FROM json_each(?)) LIMIT 1',
+          path,
+          JSON.stringify(ends),
+        )
+        .toArray().length) ||
+    sql.exec('SELECT 1 FROM manifest WHERE path>=? AND path<? LIMIT 1', path + '/', path + '0').toArray().length
+  ) {
+    throw new Error('A file cannot contain another file')
   }
 }
 
 /** Blobs are immutable. Only publishing a checked manifest makes staged bytes visible. */
 export class WorkspaceDO extends DurableObject<Env> {
+  private cache = new ManifestCache()
   private readonly sql = this.ctx.storage.sql
   private readonly fs = new Workspace({ storage: this.ctx.storage }).fs
   private readonly prefix = `workspaces/${this.ctx.id.toString()}/`
@@ -60,11 +78,13 @@ export class WorkspaceDO extends DurableObject<Env> {
       INSERT OR IGNORE INTO head VALUES(1,0,NULL,0);
       CREATE TABLE IF NOT EXISTS manifest(path TEXT PRIMARY KEY, hash TEXT, size INTEGER, executable INTEGER, revision INTEGER, source TEXT);
       CREATE INDEX IF NOT EXISTS blobs ON manifest(hash);
+      CREATE INDEX IF NOT EXISTS recent_edits ON manifest(revision DESC) WHERE source != '';
       CREATE TABLE IF NOT EXISTS staging(path TEXT, start INTEGER, data BLOB, PRIMARY KEY(path,start));
       CREATE TABLE IF NOT EXISTS revisions(version INTEGER PRIMARY KEY, job TEXT UNIQUE, changed INTEGER, removed INTEGER, at INTEGER);
       CREATE TABLE IF NOT EXISTS unused(hash TEXT PRIMARY KEY, size INTEGER, since INTEGER);
       CREATE TABLE IF NOT EXISTS placements(hash TEXT PRIMARY KEY,kind TEXT,node TEXT,storage TEXT);
       CREATE TABLE IF NOT EXISTS retired(hash TEXT,size INTEGER,kind TEXT,node TEXT,storage TEXT,PRIMARY KEY(hash,kind,node,storage))`)
+    this.ctx.storage.transactionSync(() => initializeUsage(this.sql))
   }
 
   private head() {
@@ -73,8 +93,13 @@ export class WorkspaceDO extends DurableObject<Env> {
   private entry(path: string) {
     return this.sql.exec<FileRow>('SELECT * FROM manifest WHERE path=?', path).toArray()[0]
   }
-  private rows() {
-    return this.sql.exec<FileRow>('SELECT * FROM manifest ORDER BY path').toArray()
+  private *rows() {
+    for (const row of this.sql.exec<FileRow>('SELECT path,hash,size,executable FROM manifest ORDER BY path')) {
+      yield record(row)
+    }
+  }
+  private full() {
+    return [...this.cache.entries(() => this.rows())]
   }
   private assertWriter(id: string, version?: number) {
     const head = this.head()
@@ -105,8 +130,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
   }
 
-  private async bytes(row: FileRow, offset?: number) {
-    const location = this.location(row.hash)
+  private async bytes(row: FileRow, offset?: number, location = this.location(row.hash)) {
     if (location.kind !== 'cloud') {
       const bytes = await this.external().transfer(location, row.hash, row.size, 'read')
       if ((await digest(bytes)) !== row.hash) {
@@ -159,9 +183,9 @@ export class WorkspaceDO extends DurableObject<Env> {
       return
     }
     const job = crypto.randomUUID()
-    this.checkout(job)
+    this.acquire(job)
     try {
-      const data = await this.bytes(file)
+      const data = await this.bytes(file, undefined, original)
       if ((await digest(data)) !== file.hash) {
         throw new Error('Invalid source data')
       }
@@ -187,6 +211,11 @@ export class WorkspaceDO extends DurableObject<Env> {
       }
       this.assertWriter(job)
       this.ctx.storage.transactionSync(() => {
+        const { n } = this.sql.exec<{ n: number }>('SELECT count(*) n FROM manifest WHERE hash=?', file.hash).one()
+        const delta = new UsageDelta()
+        delta.add(original, file.size, -n)
+        delta.add(target, file.size, n)
+        delta.apply(this.sql)
         this.sql.exec('INSERT OR REPLACE INTO retired VALUES (?,?,?,?,?)', file.hash, file.size, ...keys(original))
         this.sql.exec('DELETE FROM retired WHERE hash=? AND kind=? AND node=? AND storage=?', file.hash, ...keys(target))
         this.sql.exec('INSERT OR REPLACE INTO placements VALUES(?,?,?,?)', file.hash, ...keys(target))
@@ -200,7 +229,10 @@ export class WorkspaceDO extends DurableObject<Env> {
   manifest() {
     return {
       version: this.head().version,
-      files: this.rows().map((row) => ({ ...record(row), location: this.location(row.hash) })),
+      files: Array.from(this.sql.exec<Located>(`${located} ORDER BY m.path`), (row) => ({
+        ...record(row),
+        location: place(row),
+      })),
     }
   }
   async read(path: string) {
@@ -211,27 +243,93 @@ export class WorkspaceDO extends DurableObject<Env> {
     return this.bytes(row)
   }
 
-  list(dir: string): Array<DirectoryEntry> {
-    const prefix = dir && dir !== '.' ? dir.replace(/\/$/, '') + '/' : ''
-    const entries = new Map<string, DirectoryEntry>()
-    for (const path of this.files()) {
-      if (!path.startsWith(prefix)) {
-        continue
-      }
-      const child = path.slice(prefix.length)
-      const name = child.split('/')[0]
-      entries.set(name, { name, kind: child === name ? 'file' : 'folder' })
-    }
-    return [...entries.values()]
+  async preview(path: string) {
+    const row = isPreviewPath(path) && this.entry(path)
+    return row ? this.bytes(row) : null
   }
 
-  files(query = '') {
+  check(paths: Array<string>) {
+    const visible = paths.filter(isPreviewPath)
+    const found = new Set(
+      Array.from(
+        this.sql.exec<{ path: string }>(
+          'SELECT path FROM manifest WHERE path IN (SELECT value FROM json_each(?))',
+          JSON.stringify(visible),
+        ),
+        (row) => row.path,
+      ),
+    )
+    return visible.filter((path) => found.has(path))
+  }
+
+  list(dir: string): Array<DirectoryEntry> {
+    const prefix = dir && dir !== '.' ? dir.replace(/\/$/, '') + '/' : ''
+    const upper = prefix ? prefix.slice(0, -1) + '0' : null
+    // Seek once per immediate child. '/' sorts just before '0'; char(1) is
+    // below every valid path continuation, so files don't hide e.g. a.txt.bak.
+    const rows = this.sql.exec<{ path: string }>(
+      `WITH RECURSIVE children(path) AS (
+        SELECT (SELECT path FROM manifest WHERE path>=?1 ORDER BY path LIMIT 1)
+        UNION ALL
+        SELECT (SELECT path FROM manifest WHERE path >=
+          CASE instr(substr(c.path,length(?1)+1),'/')
+            WHEN 0 THEN c.path||char(1)
+            ELSE substr(c.path,1,length(?1)+instr(substr(c.path,length(?1)+1),'/')-1)||'0'
+          END ORDER BY path LIMIT 1)
+        FROM children c WHERE c.path IS NOT NULL AND (?2 IS NULL OR c.path<?2)
+      ) SELECT path FROM children WHERE path IS NOT NULL AND (?2 IS NULL OR path<?2)`,
+      prefix,
+      upper,
+    )
+    return Array.from(rows, ({ path }) => {
+      const child = path.slice(prefix.length)
+      const end = child.indexOf('/')
+      return end === -1 ? { name: child, kind: 'file' } : { name: child.slice(0, end), kind: 'folder' }
+    })
+  }
+
+  files(query = '', previews = false) {
     const search = query.toLowerCase()
-    return this.sql
-      .exec<{ path: string }>('SELECT path FROM manifest ORDER BY path')
-      .toArray()
-      .map((row) => row.path)
-      .filter((path) => path.toLowerCase().includes(search))
+    const matches = []
+    for (const { path } of this.cache.entries(() => this.rows())) {
+      if (path.toLowerCase().includes(search) && (!previews || isPreviewPath(path))) {
+        matches.push(path)
+        if (previews && matches.length === 200) {
+          break
+        }
+      }
+    }
+    return matches
+  }
+
+  private *searchable(prefix: string) {
+    if (prefix) {
+      const file = this.sql.exec<Located>(`${located} WHERE m.path=?`, prefix).toArray()[0]
+      if (file) {
+        if (file.size <= inline) {
+          yield file
+        }
+        return
+      }
+    }
+    let start = prefix ? prefix + '/' : ''
+    while (true) {
+      const batch: Array<Located> = prefix
+        ? this.sql
+            .exec<Located>(
+              `${located} WHERE m.path>? AND m.path<? AND m.size<=? ORDER BY m.path LIMIT 64`,
+              start,
+              prefix + '0',
+              inline,
+            )
+            .toArray()
+        : this.sql.exec<Located>(`${located} WHERE m.path>? AND m.size<=? ORDER BY m.path LIMIT 64`, start, inline).toArray()
+      yield* batch
+      if (batch.length < 64) {
+        return
+      }
+      start = batch[63].path
+    }
   }
 
   async grep(pattern: string, path = '') {
@@ -240,14 +338,8 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
     const hits: Array<string> = []
     const prefix = path === '.' ? '' : path.replace(/\/$/, '')
-    for (const row of this.rows()) {
-      if (prefix && row.path !== prefix && !row.path.startsWith(prefix + '/')) {
-        continue
-      }
-      if (row.size > inline) {
-        continue
-      }
-      const data = await this.bytes(row)
+    for (const row of this.searchable(prefix)) {
+      const data = await this.bytes(row, undefined, place(row))
       if (data.includes(0)) {
         continue
       }
@@ -266,22 +358,8 @@ export class WorkspaceDO extends DurableObject<Env> {
 
   status() {
     const { version, writer, expires } = this.head()
-    const usage = this.sql
-      .exec<{
-        files: number
-        bytes: number
-        large: number
-      }>('SELECT count(*) files, coalesce(sum(size),0) bytes, coalesce(sum(size) FILTER(WHERE size>?),0) large FROM manifest', inline)
-      .one()
-    const tiers = this.sql
-      .exec<{ kind: string; node: string; storage: string; bytes: number }>(
-        `SELECT coalesce(p.kind,'cloud') kind,coalesce(node,'') node,coalesce(storage,'') storage,sum(m.size) bytes
-      FROM manifest m LEFT JOIN placements p ON p.hash=m.hash GROUP BY 1,2,3`,
-      )
-      .toArray()
     return {
-      ...usage,
-      tiers,
+      ...usage(this.sql),
       version,
       stored: this.sql.databaseSize,
       busy: !!writer && expires > Date.now(),
@@ -298,7 +376,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       .toArray()
   }
 
-  checkout(jobId: string) {
+  private acquire(jobId: string) {
     const { version, writer, expires } = this.head()
     if (!jobId || jobId.length > 512 || (writer && writer !== jobId && expires > Date.now())) {
       throw new Error('Workspace busy')
@@ -311,7 +389,15 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
     this.sql.exec('UPDATE head SET writer=?,expires=?', jobId, Date.now() + leaseTime)
     this.schedule()
-    return { version, files: this.rows().map(record) }
+    return version
+  }
+
+  checkout(jobId: string) {
+    return { version: this.acquire(jobId), files: this.full() }
+  }
+
+  checkoutDelta(jobId: string, since?: string): Checkout {
+    return checkout(this.sql, this.acquire(jobId), since, () => this.full())
   }
 
   renew(jobId: string) {
@@ -378,38 +464,68 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private publish(job: string, base: number, changed: Array<Entry>, removed: Array<string>, source: string) {
-    return this.ctx.storage.transactionSync(() => {
+    const changes: Array<Change> = []
+    const version = this.ctx.storage.transactionSync(() => {
       this.assertWriter(job, base)
       const next = base + 1
-      const paths = new Set(this.files())
-      for (const path of removed) {
-        paths.delete(path)
+      const delta = new UsageDelta()
+      const additions = new Map(changed.map((file) => [file.path, file]))
+      if (additions.size !== changed.length) {
+        throw new Error('Duplicate path')
       }
-      for (const item of changed) {
-        paths.add(item.path)
+      for (const path of new Set([...removed, ...additions.keys()])) {
+        if (!validPath(path)) {
+          throw new Error('Unsafe project path')
+        }
+        const old = this.entry(path)
+        const before = old && record(old)
+        const file = additions.get(path)
+        const after = file && { path, hash: file.hash, size: file.size, ...(file.executable && { executable: true }) }
+        if (same(before, after)) {
+          continue
+        }
+        changes.push({ path, before, after })
+        if (before && before.hash !== after?.hash) {
+          delta.add(this.location(before.hash), before.size, -1)
+          this.sql.exec('INSERT OR IGNORE INTO unused VALUES(?,?,?)', before.hash, before.size, Date.now())
+        }
+        if (before && !after) {
+          this.sql.exec('DELETE FROM manifest WHERE path=?', path)
+        }
       }
-      validateTree(paths)
-      for (const path of [...removed, ...changed.map((file) => file.path)]) {
-        this.sql.exec('INSERT OR IGNORE INTO unused SELECT hash,size,? FROM manifest WHERE path=?', Date.now(), path)
-        this.sql.exec('DELETE FROM manifest WHERE path=?', path)
-      }
-      for (const file of changed) {
+      // Check additions against the post-removal tree and preceding inserts.
+      // A late conflict rolls back both the manifest and the tier counters.
+      for (const { path, before, after } of changes) {
+        if (!after) {
+          continue
+        }
+        if (!before) {
+          validateAddition(this.sql, path)
+        }
+        if (before?.hash !== after.hash) {
+          delta.add(this.location(after.hash), after.size, 1)
+          this.sql.exec('DELETE FROM unused WHERE hash=?', after.hash)
+        }
         this.sql.exec(
-          'INSERT INTO manifest VALUES(?,?,?,?,?,?)',
-          file.path,
-          file.hash,
-          file.size,
-          Number(!!file.executable),
+          `INSERT INTO manifest VALUES(?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET hash=excluded.hash,
+            size=excluded.size, executable=excluded.executable,revision=excluded.revision,source=excluded.source`,
+          path,
+          after.hash,
+          after.size,
+          Number(!!after.executable),
           next,
           source,
         )
-        this.sql.exec('DELETE FROM unused WHERE hash=?', file.hash)
       }
+      delta.apply(this.sql)
+      advance(this.sql, base, changes)
       this.sql.exec('INSERT INTO revisions VALUES(?,?,?,?,?)', next, job, changed.length, removed.length, Date.now())
-      this.sql.exec('UPDATE head SET version=?', next)
-      this.abort(job)
+      this.sql.exec('UPDATE head SET version=?,writer=NULL,expires=0', next)
+      this.sql.exec('DELETE FROM staging')
       return next
     })
+    this.cache.publish(changes)
+    return version
   }
 
   async commit(jobId: string, version: number, changes: Array<Entry>, removed: Array<string>) {
@@ -434,7 +550,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       throw new Error('File changed; read again before editing')
     }
     const id = crypto.randomUUID()
-    const { version } = this.checkout(id)
+    const version = this.acquire(id)
     try {
       const hash = await digest(data)
       await this.store(hash, data)
@@ -455,7 +571,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     if (!hash || this.entry(path)?.hash !== hash) {
       throw new Error('File changed')
     }
-    const { version } = this.checkout(job)
+    const version = this.acquire(job)
     try {
       this.publish(job, version, [], [path], '')
     } finally {
@@ -475,6 +591,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       }
       await this.cleanRetired()
       await this.ctx.storage.deleteAll()
+      this.cache = new ManifestCache()
     })
   }
   private async release(hash: string, size: number, place: Destination) {

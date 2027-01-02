@@ -43,7 +43,7 @@ function useWorkbench(project: string | undefined, revision: number) {
   const [reload, setReload] = useState(0)
   const refresh = () => setReload(n => n + 1)
   useEffect(() => {
-    if (!revision) {return}
+    if (!revision || document.hidden) {return}
     const abort = new AbortController()
     const sameLogin = currentLogin()
     const live = () => !abort.signal.aborted && sameLogin()

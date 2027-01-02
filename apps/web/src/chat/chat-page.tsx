@@ -390,7 +390,16 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const running = view?.running ?? false
   const compacting = view?.compacting !== null && view?.compacting !== undefined
   const speed = view === undefined ? undefined : outputSpeed(view)
-  const stats = useSessionStats(sessionId, ready && snapshot?.trust === undefined, running, compacting, view?.state.model?.id)
+  const stats = useSessionStats(sessionId, load)
+  // File checks are POSTs. Keep new mentions queued until the returning workspace can authorize them.
+  useEffect(() => {
+    if (!fileIndex) {return}
+    const sync = () => fileIndex.setPaused(document.body.hasAttribute('data-workspace-paused'))
+    const observer = new MutationObserver(sync)
+    observer.observe(document.body, { attributes: true, attributeFilter: ['data-workspace-paused'] })
+    sync()
+    return () => {observer.disconnect(); fileIndex.setPaused(true)}
+  }, [fileIndex])
   const recheckFiles = useEffectEvent(() => fileIndex?.recheck())
   useEffect(() => {
     if (!running) {recheckFiles()}

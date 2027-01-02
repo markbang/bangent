@@ -15,6 +15,7 @@ function describe(row: Pick<Encrypted, 'description'>): ManagedProvider {
 
 export class ProviderStore {
   private readonly box: SecretBox
+  private cachedRevision?: string
 
   constructor(private sql: SqlStorage, bucket: R2Bucket) {
     this.box = new SecretBox(bucket, 'private/provider-key-v1', () => !this.list().length)
@@ -27,9 +28,7 @@ export class ProviderStore {
   }
 
   get revision() {
-    return this.list()
-      .map((p) => p.revision)
-      .join('.')
+    return this.cachedRevision ??= this.list().map((p) => p.revision).join('.')
   }
 
   private async open(row: Encrypted): Promise<CustomProvider> {
@@ -93,6 +92,7 @@ export class ProviderStore {
       nonce,
       ciphertext,
     )
+    this.cachedRevision = undefined
   }
 
   remove(id: string, tag: string | undefined) {
@@ -101,5 +101,6 @@ export class ProviderStore {
       throw changed()
     }
     this.sql.exec('DELETE FROM providers WHERE id=?', id)
+    this.cachedRevision = undefined
   }
 }

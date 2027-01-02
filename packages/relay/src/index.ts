@@ -6,6 +6,7 @@ import type { Call, Entry, Job, MachineMessage, RelayMessage, RunInput, Volume }
 
 interface Workspace {
   checkout(jobId: string): Promise<{ version: number; files: Array<Entry> }>
+  checkoutDelta(jobId: string, since?: string): Promise<{ version: number; token: string; files: Array<Entry>; removed?: Array<string> }>
   renew(jobId: string): Promise<void>
   readChunk(jobId: string, path: string, offset: number): Promise<Uint8Array>
   stage(jobId: string, path: string, offset: number, data: Uint8Array): Promise<void>
@@ -13,10 +14,14 @@ interface Workspace {
   abort(jobId: string): Promise<void>
 }
 interface Env {
+  RUNTIMES?: { getByName(name: string): {
+    jobOutput(jobId: string, output: string): Promise<void>
+    jobEnded(jobId: string): Promise<void>
+  } }
   WORKSPACES: { getByName(project: string): Workspace }
   COMPUTER?: { getByName(name: string): { commandEnvironment(): Promise<Record<string, string>> } }
 }
-type Connection = { nodeId: string; nonce: string; ready: boolean }
+type Connection = { nodeId: string; nonce: string; ready: boolean; manifest?: boolean; project?: string; token?: string }
 type PendingVolume = { id: string; resolve: (data: Uint8Array) => void; reject: (error: Error) => void }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -199,31 +204,50 @@ export class RelayDO extends DurableObject<Env> {
     const now = Date.now()
     const job: Job = { jobId, project, nodeId: device.id, state: 'starting', createdAt: now, updatedAt: now, exitCode: null }
     const record: RecordOfJob = { job, fingerprint, seq: 0, renewed: now }
-    this.#db.update(record)
+    const connection = this.#online(device)
+    if (!connection) { throw new Error('Node disconnected') }
+    const info = attachment(connection)
+    const base = info.project === project ? info.token : undefined
+    this.#db.reserve(record)
     await this.#schedule()
     const workspace = this.env.WORKSPACES.getByName(project)
     try {
-      const { files, version } = await workspace.checkout(jobId)
+      const delta = info.manifest ? await workspace.checkoutDelta(jobId, base) : undefined
+      const { files, version } = delta ?? await workspace.checkout(jobId)
       const current = this.#db.active(device.id)
       const connected = this.#db.device(device.id)
       const ws = connected && this.#online(connected)
-      if (current?.job.jobId !== jobId || current.job.state !== 'starting' || !ws || !compatible(connected, selection)) {
+      if (current?.job.jobId !== jobId || current.job.state !== 'starting' || !ws || connected.connection !== info.nonce || !compatible(connected, selection)) {
         throw new Error('Checkout cancelled')
       }
-      record.version = version
-      job.state = 'running'
-      this.#db.update(record)
+      current.version = version
+      current.job.state = 'running'
+      this.#db.update(current)
       // Persist the assignment before the only launch. A later connection may resume, never launch.
-      send(ws, { type: 'launch', jobId, project, files, command, gpu: selection.gpu, storage: selection.storage, environment })
+      const manifest = delta && { token: delta.token, base, removed: delta.removed }
+      send(ws, { type: 'launch', jobId, project, files, manifest, command, gpu: selection.gpu, storage: selection.storage, environment })
+      if (manifest) { ws.serializeAttachment({ ...info, project, token: manifest.token }) }
     } catch {
       await this.#interrupt(record, 'Workspace busy or unavailable, or node disconnected during checkout')
     }
     return this.#db.require(jobId).job
   }
 
-  async status(jobId: string): Promise<(Job & { output: string }) | null> {
-    const job = this.#db.get(jobId)?.job
-    return job ? { ...job, output: this.#db.output(jobId) } : null
+  // Reading the receipt and subscribing to its completion must be atomic. A
+  // missed callback is recovered by the caller's durable deadline, not a rerun.
+  async status(jobId: string, watcher?: string) {
+    const record = this.#db.get(jobId)
+    if (!record) { return null }
+    const { job } = record
+    const watching = this.env.RUNTIMES && ['starting', 'running', 'stopping'].includes(job.state) ? watcher : undefined
+    if (watching) { this.#db.watch(record, watching) }
+    return { ...job, output: this.#db.output(jobId), ...(watching && { watching: true }) }
+  }
+
+  #ended(job: Job, watcher?: string): void {
+    if (!watcher || !this.env.RUNTIMES) { return }
+    const runtime = this.env.RUNTIMES.getByName(watcher)
+    this.ctx.waitUntil(runtime.jobEnded(job.jobId).catch(() => {}))
   }
 
   async run(input: RunInput): Promise<{ output: string; exitCode: number | null }> {
@@ -255,7 +279,8 @@ export class RelayDO extends DurableObject<Env> {
 
   async #interrupt(record: RecordOfJob, reason: string): Promise<void> {
     const { job } = record
-    this.#db.end(record, job.state === 'stopping' && reason === reasons.stopped ? 'stopped' : 'interrupted', reason)
+    const watcher = this.#db.end(record, job.state === 'stopping' && reason === reasons.stopped ? 'stopped' : 'interrupted', reason)
+    this.#ended(job, watcher)
     await this.env.WORKSPACES.getByName(job.project).abort(job.jobId).catch(() => {})
   }
 
@@ -343,7 +368,7 @@ export class RelayDO extends DurableObject<Env> {
       device.profile = parseProfile(message.profile)
       device.seen = Date.now()
       this.#db.save(device)
-      ws.serializeAttachment({ ...info, ready: true })
+      ws.serializeAttachment({ ...info, ready: true, manifest: message.manifest === true })
       const active = record?.version === undefined ? null : {
         jobId: record.job.jobId, seq: record.seq, stopping: record.job.state === 'stopping',
       }
@@ -400,17 +425,22 @@ export class RelayDO extends DurableObject<Env> {
       case 'stage':
         await workspace.stage(jobId, message.path, message.offset, decode(message.data))
         break
-      case 'output':
+      case 'output': {
         if (typeof message.text !== 'string' || message.text.length > 65_536) { throw new Error('Invalid output') }
-        if (message.reset) { this.ctx.storage.kv.delete(`out:${jobId}`) }
-        this.#db.append(jobId, message.text)
+        const output = this.#db.append(jobId, message.text, message.reset)
+        if (record.watcher && this.env.RUNTIMES) {
+          const runtime = this.env.RUNTIMES.getByName(record.watcher)
+          this.ctx.waitUntil(runtime.jobOutput(jobId, output).catch(() => {}))
+        }
         break
+      }
       case 'finish': {
         if (!Number.isInteger(message.exitCode)) { throw new Error('Invalid exit code') }
         record.committing = true
         this.#db.update(record)
         await workspace.commit(jobId, version, message.changes, message.removed)
-        this.#db.end(record, message.exitCode === 0 ? 'succeeded' : 'failed', undefined, message.exitCode)
+        const watcher = this.#db.end(record, message.exitCode === 0 ? 'succeeded' : 'failed', undefined, message.exitCode)
+        this.#ended(job, watcher)
         return
       }
       default: throw new Error('Unknown operation')

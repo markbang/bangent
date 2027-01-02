@@ -116,6 +116,7 @@ export async function importArchive(root: Conversation, data: unknown) {
   } else {throw invalid()}
   if (typeof saved.draft !== 'string' || saved.draft.length > 100_000 || !Array.isArray(saved.receipts) || !Array.isArray(saved.schedules) ||
       saved.schedules.length > 32 || saved.pending || saved.editor || saved.terminal) {throw invalid()}
+  const entries: Array<EntryRecord> = []
   await root.commit(async tx => {
     const chat = await tx.doc(Chat, root.id)
     Object.assign(chat, saved)
@@ -132,8 +133,9 @@ export async function importArchive(root: Conversation, data: unknown) {
         ...(head !== undefined && { head: head === 'self' || 'id' in row && head === row.id ? 'self' : resolve(head) }),
         ...(edits && { edits: edits.map(edit => ({ ...edit, target: resolve(edit.target) })) }),
       })
+      entries.push(entry)
       if ('id' in row && typeof row.id === 'number') {ids.set(row.id, entry.id)}
     }
   }, context)
-  return state
+  return { state, entries }
 }

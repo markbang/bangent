@@ -21,6 +21,25 @@ export class Projection {
   live: LiveState = {}
   queue = { steering: [] as Array<string>, followUp: [] as Array<string> }
   output = ''
+  private progress?: { callId: string; text: string }
+
+  get shell() {
+    for (const tool of this.live.tools ?? []) {
+      const { details } = tool
+      if (tool.status !== 'done' && tool.name === 'bash' && tool.taskId && details && typeof details === 'object' &&
+          'jobId' in details && typeof details.jobId === 'string') {
+        return { taskId: tool.taskId, callId: tool.callId, jobId: details.jobId }
+      }
+    }
+  }
+  shellOutput(jobId: string, output: string) {
+    const tool = this.shell
+    if (!tool || tool.jobId !== jobId) {return}
+    const text = output.slice(-16_000)
+    if (this.progress?.callId === tool.callId && this.progress.text === text) {return}
+    this.progress = { callId: tool.callId, text }
+    this.events.send({ type: 'tool_execution_update', toolCallId: tool.callId, toolName: 'bash', args: {}, partialResult: { content: [{ type: 'text', text }] } })
+  }
 
   get dialog() {
     for (const tool of this.live.tools ?? []) {
@@ -41,7 +60,8 @@ export class Projection {
     for (const tool of this.live.tools ?? []) {
       if (tool.status === 'done' || tool.name === 'bangent_reply') {continue}
       const details = tool.details
-      const output = details && typeof details === 'object' && 'output' in details && typeof details.output === 'string' ? details.output : tool.output
+      const output = this.progress?.callId === tool.callId ? this.progress.text
+        : details && typeof details === 'object' && 'output' in details && typeof details.output === 'string' ? details.output : tool.output
       tools[tool.callId] = { toolCallId: tool.callId, toolName: tool.name, args: {}, running: true,
         ...(output && { partialResult: { content: [{ type: 'text', text: output }] } }) }
     }
@@ -70,6 +90,7 @@ export class Projection {
     const before = this.history.answer
     const tools = this.tools()
     this.live = value.docs['pi.live'] ?? {}
+    if (this.progress && this.shell?.callId !== this.progress.callId) {this.progress = undefined}
     this.queue = { steering: [], followUp: [] }
     const inbox = value.docs['pi.inbox']
     for (const item of isInbox(inbox) ? inbox.items : []) {

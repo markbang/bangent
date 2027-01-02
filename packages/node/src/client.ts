@@ -1,5 +1,5 @@
 import { encode } from '../../relay/src/wire'
-import type { Call, Launch, MachineMessage, Operation, Profile, RelayMessage } from '../../relay/src/wire'
+import type { Call, Entry, Launch, MachineMessage, Operation, Profile, RelayMessage } from '../../relay/src/wire'
 import type { Credentials } from './config'
 import { detach } from './runner'
 import type { Runner } from './runner'
@@ -22,6 +22,7 @@ export class NodeClient {
   #socket?: WebSocket
   #ready = false
   #active?: LocalJob
+  #manifest?: { project: string; token: string; files: Array<Entry> }
   #fatal = false
   #events = Promise.resolve()
 
@@ -57,7 +58,7 @@ export class NodeClient {
         else if (ws.readyState === WebSocket.OPEN) { ws.send('ping') }
       }, 20_000)
       signal.addEventListener('abort', close, { once: true })
-      ws.onopen = () => { this.#send({ type: 'hello', profile: this.profile }) }
+      ws.onopen = () => { this.#send({ type: 'hello', profile: this.profile, manifest: true }) }
       ws.onmessage = (event) => {
         if (event.data === 'pong') { lastPong = Date.now(); return }
         if (typeof event.data !== 'string') { close(); return }
@@ -123,6 +124,23 @@ export class NodeClient {
     job.pending?.reject(new Error('Job stopped'))
   }
 
+  // Cache only the last cloud input, never the working directory or job credentials.
+  #expand(launch: Launch): Launch {
+    const { manifest, project } = launch
+    if (!manifest) { return launch }
+    let { files } = launch
+    if (manifest.removed !== undefined) {
+      const prior = this.#manifest
+      if (!prior || prior.token !== manifest.base || prior.project !== project) { throw new Error('Unknown manifest base') }
+      const entries = new Map(prior.files.map(file => [file.path, file]))
+      for (const path of manifest.removed) { entries.delete(path) }
+      for (const file of files) { entries.set(file.path, file) }
+      files = [...entries.values()]
+    }
+    this.#manifest = { project, token: manifest.token, files }
+    return { ...launch, files }
+  }
+
   async #receive(message: RelayMessage): Promise<void> {
     const job = this.#active
     if (message.type === 'welcome') {
@@ -142,7 +160,7 @@ export class NodeClient {
     if (message.type === 'launch') {
       if (job?.jobId === message.jobId) { return }
       if (job) { await this.#release(false) }
-      this.#start(message.jobId, 0, false, message)
+      this.#start(message.jobId, 0, false, this.#expand(message))
       return
     }
     if (message.type === 'volume') {

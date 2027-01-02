@@ -1,6 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
-import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { AgentDoc, Harness, createRegistry } from '@earendil-works/pi-durable'
 import type { Conversation, Wake } from '@earendil-works/pi-durable';
 import { openDurableObjectSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/cloudflare'
@@ -17,8 +16,8 @@ import { Projection } from './projection'
 import { page, search } from './protocol'
 import { changeSchedule, continuous, fire, notify } from './schedules';
 import type { Schedules } from './schedules';
-import { Answer, commandFor, extension, finished, unavailable } from './tools'
-import { Chat, initial, terminalEntry, tokens, textOf, withUsage } from './transcript';
+import { Answer, JobEnded, commandFor, extension, finished, jobRecoveryMs, unavailable } from './tools'
+import { Chat, initial, terminalEntry, tokens, textOf } from './transcript';
 import type { Saved, Terminal } from './transcript';
 import { archive, importArchive, points } from './archive'
 import { commands, projectEditor } from './commands'
@@ -45,6 +44,10 @@ export class RuntimeDO extends DurableObject<Env> {
   private line = Promise.resolve()
   private open = false
   private pending?: string
+  private restoring = false
+  private parked?: string
+  private armed = Infinity
+  private watchdog = Infinity
   private due = Infinity
   private polling = Infinity
   private readonly registry = new RuntimeModels(this.env)
@@ -69,36 +72,49 @@ export class RuntimeDO extends DurableObject<Env> {
     return this.root.commit(async tx => edit(await tx.doc(Chat, this.root.id)), context)
   }
   private async arm(wake: Wake) {
-    const due = Math.min(wake.active || this.pending ? Date.now() + 60_000 : Infinity, wake.at ?? Infinity, this.due, this.polling)
+    // An acknowledged dialog only needs its signal. Keep recovery until the rail
+    // has accepted it, and release overdue follow-ups immediately on settlement.
+    const waiting = this.parked && this.parked === this.projection.dialog?.dialog.id
+    const recovery = wake.active || this.pending && !waiting
+    const now = Date.now()
+    if (!recovery) {this.watchdog = Infinity}
+    else if (!Number.isFinite(this.watchdog) || this.watchdog <= now) {this.watchdog = now + 60_000}
+    const due = Math.min(this.watchdog, wake.at ?? Infinity, this.pending ? Infinity : this.due, this.polling)
+    if (this.armed === due) {return}
+    this.armed = due
     if (Number.isFinite(due)) {await this.ctx.storage.setAlarm(due)}
     else {await this.ctx.storage.deleteAlarm()}
   }
-  private async start(question?: string) {
+  private async start(question?: string, passive = false) {
     if (!this.sessionId) {
       const stored = await this.ctx.storage.get<string>('session')
       this.sessionId = stored ?? this.ctx.id.name ?? ''
       if (!this.sessionId) {throw new Error('Runtime must be addressed by session name')}
       if (!stored) {await this.ctx.storage.put('session', this.sessionId)}
+      this.armed = await this.ctx.storage.getAlarm() ?? Infinity
     }
-    const info = await this.computer.context(this.sessionId, question)
+    const project = passive && this.open && !this.suspended ? this.info.session.project : undefined
+    const info = await this.computer.context(this.sessionId, question, project)
     if (info.session.id !== this.sessionId) {throw new Error('Runtime session mismatch')}
     const changed = await this.registry.refresh(this.computer, info.providerRevision, !!(this.pending || this.live.run || this.live.compactions?.length))
     const wasSuspended = this.open && this.suspended
-    this.info = info
+    this.info = 'model' in info ? info : { ...this.info, ...info }
     if (this.open) {
       if (changed) {await this.alignThinking()}
       if (!!this.suspended !== !!wasSuspended) {await this.resume()}
       return
     }
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage)
+    this.history.cacheEntries(storage)
     const registry = createRegistry()
     registry.install(extension(this.env, {
       info: () => this.info, answer: () => this.history.answer, facts: () => answerFacts(this.history.branch),
+      output: (id, text) => this.projection.shellOutput(id, text),
       schedules: { read: async () => (await this.saved()).schedules, change: input => this.change(input) },
     }))
     this.harness = await Harness.open(storage, {
       registry, models: () => this.registry.active.models, settings: () => this.registry.active.settings,
-      onWake: wake => {void this.arm(wake).catch(() => this.ctx.abort('Alarm write failed'))},
+      onWake: wake => {if (this.open) {void this.arm(wake).catch(() => this.ctx.abort('Alarm write failed'))}},
     }, context)
     const { model, thinking } = this.info
     const thinkingLevel = this.level(model, thinking)
@@ -110,11 +126,16 @@ export class RuntimeDO extends DurableObject<Env> {
     await this.history.load(this.root)
     const observer = await this.harness.observeConversation(this.root.id, {
       advance: call => {
-        if (call.kind === 'value' && this.projection.advance(call.value, this.pending)) {this.report()}
+        if (call.kind === 'value' && !this.restoring && this.projection.advance(call.value, this.pending)) {this.report()}
       }, end: () => {},
     }, context)
     this.projection.advance(observer.value)
     this.open = true
+    const shell = this.projection.shell
+    if (shell) {
+      const job = await this.relay.status(shell.jobId).catch(() => undefined)
+      if (job) {this.projection.shellOutput(shell.jobId, job.output)}
+    }
     await this.resume()
   }
   private async resume() {
@@ -141,21 +162,24 @@ export class RuntimeDO extends DurableObject<Env> {
       const failed = last?.role === 'bashExecution' ? last.exitCode !== 0 : !!this.live.runFailure
       const result: SessionResult | undefined = running || aborted || last?.role === 'bashExecution' && last.cancelled ? undefined
         : { id: pending, outcome: failed ? 'error' : 'reply' }
+      const dialog = this.projection.dialog?.dialog.id
       if (!running) {await this.usage()}
       await this.computer.updateSession(this.sessionId, {
-        running, hasMessages: true, waiting: !!this.projection.dialog, scheduled: continuous(saved.schedules).length > 0,
+        running, hasMessages: true, waiting: !!dialog, scheduled: continuous(saved.schedules).length > 0,
         ...(result && { result }), ...(result?.outcome === 'reply' && last?.role === 'assistant' && { excerpt: textOf(last) }),
       })
+      this.parked = dialog
       if (!running) {
         await this.update(chat => {delete chat.pending; if (result) {chat.resultId = result.id}})
         this.pending = undefined
         if (result) {this.ctx.waitUntil(notify(this.env, this.sessionId, result.outcome, result.id))}
-        await this.arm(this.harness.wake())
       }
+      await this.arm(this.harness.wake())
     }).catch(() => this.arm({ active: true })))
   }
   private async usage() {
     const recorded = await this.ctx.storage.get<number>('recorded') ?? -1
+    let latest = recorded
     for (const entry of this.history.entries) {
       if (entry.id <= recorded) {continue}
       const message = entry.model?.[0]
@@ -163,11 +187,13 @@ export class RuntimeDO extends DurableObject<Env> {
       await this.computer.recordUsage(this.sessionId, {
         id: `${this.sessionId}:${entry.id}`, model: message.model, provider: message.provider, tokens: tokens(message.usage), cost: message.usage.cost.total,
       })
-      await this.ctx.storage.put('recorded', entry.id)
+      latest = entry.id
     }
+    if (latest !== recorded) {await this.ctx.storage.put('recorded', latest)}
   }
   override alarm() {
     return this.serialized(async () => {
+      this.armed = Infinity
       // An alarm can already be queued when purge deletes the session.
       if (!await this.ctx.storage.get('session')) {return}
       await this.arm({ active: true })
@@ -176,7 +202,7 @@ export class RuntimeDO extends DurableObject<Env> {
         this.harness.resume()
         const saved = await this.saved()
         if (saved.terminal) {await this.poll(saved.terminal)}
-        if (this.due <= Date.now()) {await this.deliver()}
+        if (!this.pending && this.due <= Date.now()) {await this.deliver()}
       }
       if (this.pending) {this.report()}
       await this.arm(this.harness.wake())
@@ -253,6 +279,36 @@ export class RuntimeDO extends DurableObject<Env> {
     this.report()
     return ok(202)
   }
+  // Output is disposable: a cold viewer recovers it from the Relay receipt.
+  async jobOutput(jobId: string, output: string) {
+    if (!this.open) {return}
+    if (this.pending !== jobId) {this.projection.shellOutput(jobId, output); return}
+    const { terminal } = await this.saved()
+    if (terminal?.jobId === jobId && this.pending === jobId) {this.terminalOutput(terminal, output)}
+  }
+  jobEnded(jobId: string) {
+    return this.serialized(async () => {
+      if (!this.open) {
+        if (!await this.ctx.storage.get('session')) {return}
+        await this.start()
+      }
+      const shell = this.projection.shell
+      if (shell?.jobId === jobId) {
+        await this.harness.signal(shell.taskId, JobEnded, jobId, true, context)
+      } else if (this.pending === jobId) {
+        const { terminal } = await this.saved()
+        if (terminal?.jobId === jobId) {await this.poll(terminal)}
+        await this.arm(this.harness.wake())
+      }
+    })
+  }
+  private terminalOutput({ requestId: id, command }: Terminal, output: string) {
+    if (output === this.projection.output) {return}
+    const append = output.startsWith(this.projection.output)
+    if (!append) {this.events.send({ type: 'bangent_bash', id, command, done: false })}
+    this.events.send({ type: 'bash_execution_update', id, delta: append ? output.slice(this.projection.output.length) : output })
+    this.projection.output = output
+  }
   private async poll(terminal: Terminal) {
     const { command, requestId, started, excludeFromContext, stopping, ...input } = terminal
     this.polling = Date.now() + 5000
@@ -263,13 +319,10 @@ export class RuntimeDO extends DurableObject<Env> {
       if (!missing) {await this.update(chat => {if (chat.terminal) {chat.terminal.started = true}})}
     }
     if (stopping && started) {await this.relay.stop(input.jobId)}
-    const job = missing || !started && stopping ? null : await this.relay.status(input.jobId)
+    const job = missing || !started && stopping ? null : await this.relay.status(input.jobId, this.sessionId)
     const output = job?.output ?? (stopping ? '' : unavailable)
-    if (output !== this.projection.output) {
-      this.events.send({ type: 'bash_execution_update', id: requestId, delta: output.slice(this.projection.output.length) })
-      this.projection.output = output
-    }
-    if (job && !finished(job.state)) {this.polling = Date.now() + 1000; return}
+    this.terminalOutput(terminal, output)
+    if (job && !finished(job.state)) {this.polling = Date.now() + (job.watching ? jobRecoveryMs : 1000); return}
     const message: BashExecutionMessage = {
       role: 'bashExecution', command, output, ...(typeof job?.exitCode === 'number' && { exitCode: job.exitCode }), cancelled: !!stopping || job?.state === 'stopped',
       truncated: false, timestamp: Date.now(), excludeFromContext,
@@ -334,7 +387,6 @@ export class RuntimeDO extends DurableObject<Env> {
     return changed
   }
   private async deliver() {
-    if (this.pending) {this.due = Date.now() + 5000; return}
     const saved = await this.saved()
     const now = Date.now()
     const item = saved.schedules.find(job => !job.paused && job.due <= now)
@@ -420,7 +472,7 @@ export class RuntimeDO extends DurableObject<Env> {
   private async stats() {
     const contextWindow = this.choice((await this.state()).model)?.contextWindow
     if (!contextWindow) {return this.history.stats}
-    const { tokens } = estimateContextTokens((await this.root.context(context)).messages.map(withUsage))
+    const tokens = await this.history.contextTokens(this.root)
     return { ...this.history.stats, contextUsage: { tokens, contextWindow, percent: tokens / contextWindow * 100 } }
   }
   private async configure(ref: ModelRef, level?: string) {
@@ -437,6 +489,7 @@ export class RuntimeDO extends DurableObject<Env> {
     const [, , , id, op = '', key] = new URL(request.url).pathname.split('/')
     if (decodeURIComponent(id) !== this.sessionId || key && op !== 'ui') {throw new ClientError('not-found', 404)}
     if (request.method === 'GET' && op === 'events') {return this.events.stream(request)}
+    if (request.method === 'GET' && op === 'stats') {return Response.json(await this.stats())}
     const saved = await this.saved()
     if (request.method === 'GET') {
       switch (op) {
@@ -448,7 +501,6 @@ export class RuntimeDO extends DurableObject<Env> {
         case 'models': return Response.json({ models: this.models, thinkingLevels: (await this.state()).thinkingLevels })
         case 'choices': return Response.json({ models: this.models, commands })
         case 'commands': return Response.json({ commands })
-        case 'stats': return Response.json(await this.stats())
         case 'fork-points': return Response.json({ messages: points(this.history) })
         case 'follow-ups': return Response.json({ items: this.suspended ? [] : continuous(saved.schedules) })
       }
@@ -507,7 +559,8 @@ export class RuntimeDO extends DurableObject<Env> {
       try {
         const prompt = request.method === 'POST' && new URL(request.url).pathname.endsWith('/prompt') ? await bodyOf<PromptBody>(request) : undefined
         const question = typeof prompt?.text === 'string' ? prompt.text : this.history.messages.findLast(message => message.role === 'user')?.content
-        await this.start(typeof question === 'string' ? question.slice(0, 1000) : undefined)
+        const passive = request.method === 'GET' || request.method === 'PUT'
+        await this.start(typeof question === 'string' ? question.slice(0, 1000) : undefined, passive)
         return await this.route(request, prompt)
       } catch (error) {
         if (error instanceof Error && error.name === 'ConversationBusy') {return Response.json({ error: 'busy' }, { status: 409 })}
@@ -535,13 +588,15 @@ export class RuntimeDO extends DurableObject<Env> {
     await this.serialized(async () => {
       await this.start()
       if (this.history.entries.length || this.pending) {throw new Error('Restore requires a new session')}
-      const state = await importArchive(this.root, data)
+      // A bulk import can overflow Pi's live window in one commit.
+      this.restoring = true
+      const { state, entries } = await importArchive(this.root, data).finally(() => {this.restoring = false})
+      for (const entry of entries) {this.history.append(entry)}
       if (state?.model && typeof state.model.provider === 'string' && typeof state.model.id === 'string') {
         const { provider, id } = state.model
         const level = this.level(state.model, state.thinkingLevel)
         await this.root.configure({ model: { provider, modelId: id }, thinkingLevel: level ?? null }, context)
       }
-      await this.history.load(this.root)
       await this.ctx.storage.put('recorded', this.history.entries.at(-1)?.id ?? -1)
       await this.resume()
       await this.computer.updateSession(this.sessionId, { hasMessages: !!this.history.messages.length, scheduled: continuous((await this.saved()).schedules).length > 0 })
@@ -563,7 +618,8 @@ export class RuntimeDO extends DurableObject<Env> {
       this.projection = new Projection()
       this.pending = undefined
       this.sessionId = ''
-      this.polling = this.due = Infinity
+      this.parked = undefined
+      this.polling = this.armed = this.watchdog = this.due = Infinity
     })
   }
 }

@@ -14,6 +14,7 @@ import {
 } from './agent-restart'
 import type { RestartChannels } from './agent-restart'
 import { useFirstMemory, useFirstPrompts } from './use-submissions'
+import { whileVisible } from './while-visible'
 
 /** Sessions in one page: enough to fill the rail, few enough to read in one query. */
 const pageSize = 30
@@ -132,10 +133,17 @@ function merged(rows: ReadonlyArray<SessionListEntry>, page: ReadonlyArray<Sessi
   return [...merge(rows, page)].sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-/** The first page again, and the pages the rail already read below it: rows above it that it no longer lists are gone. */
-function resynced(rows: ReadonlyArray<SessionListEntry>, page: ReadonlyArray<SessionListEntry>): ReadonlyArray<SessionListEntry> {
-  const oldest = page.at(-1)?.updatedAt ?? Number.POSITIVE_INFINITY
-  return [...page, ...rows.filter((row) => row.updatedAt < oldest)].sort((a, b) => b.updatedAt - a.updatedAt)
+/** Reconnects replace the first page, keeping older pages and any upserts received during the read. */
+function refreshed(previous: Page, now: Page, page: SessionListPage): Page {
+  if (previous === empty) {return { rows: merged(now.rows, page.sessions), cursor: page.nextCursor }}
+  const prior = new Set(previous.rows)
+  const changed = now === previous ? [] : now.rows.filter(row => !prior.has(row))
+  const present = new Set(now.rows.map(row => row.id))
+  const removed = new Set(previous.rows.filter(row => !present.has(row.id)).map(row => row.id))
+  const first = page.sessions.filter(row => !removed.has(row.id))
+  const oldest = page.sessions.at(-1)?.updatedAt
+  const older = now.cursor && page.nextCursor && oldest !== undefined ? now.rows.filter(row => row.updatedAt < oldest) : []
+  return { rows: merged(changed, merge(first, older)), cursor: older.length ? now.cursor : page.nextCursor }
 }
 
 function placeIn(page: Page, entry: SessionListEntry, belongs: boolean): Page {
@@ -178,7 +186,7 @@ export function useSessionList(enabled: boolean) {
   const [archiveOpen, setArchiveOpenState] = useState(false)
   const [archivedState, setArchivedState] = useState<Record<string, boolean>>({})
   const [archivingIds, setArchivingIds] = useState<ReadonlySet<string>>(() => new Set())
-  const [ready, setReady] = useState(false)
+  const [ready, setReady] = useState<{ signal: AbortSignal }>()
   // The first page can exclude a changed private chat. Keep the stream's invalidations independent of the rail filter.
   const [workRevision, setWorkRevision] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -198,8 +206,6 @@ export function useSessionList(enabled: boolean) {
   const more = useRef(false)
   const moreArchived = useRef(false)
   const countsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const resyncAbort = useRef<AbortController | undefined>(undefined)
-  const listening = useRef(false)
   const markRestarting = useCallback((channel: keyof RestartChannels, value: boolean) => {
     setRestartChannels((current) => setRestartChannel(current, channel, value))
   }, [])
@@ -260,9 +266,10 @@ export function useSessionList(enabled: boolean) {
   }, [markRestarting])
 
   useEffect(() => {
-    if (!enabled || !ready || view === undefined) {return}
-    resyncAbort.current?.abort()
+    if (!enabled || !ready || ready.signal.aborted || view === undefined) {return}
+    const previous = liveRef.current
     const abort = new AbortController()
+    ready.signal.addEventListener('abort', () => abort.abort(), { signal: abort.signal })
     const mine = ++generation.current
     const revision = archives.revision()
     void retryWhileAgentRestarting(
@@ -278,7 +285,7 @@ export function useSessionList(enabled: boolean) {
       if (result.ok) {
         const page = result.value
         memory.listed(page.sessions)
-        setLive((now) => ({ rows: merged(now.rows, page.sessions), cursor: page.nextCursor }))
+        setLive((now) => refreshed(previous, now, page))
         applyCounts(page, revision)
         setLoading(false)
         return
@@ -292,8 +299,10 @@ export function useSessionList(enabled: boolean) {
   }, [enabled, ready, view, markRestarting, archives, applyCounts, memory])
 
   useEffect(() => {
-    if (!enabled || !ready || view === undefined || !archiveOpen) {return}
+    if (!enabled || !ready || ready.signal.aborted || view === undefined || !archiveOpen) {return}
+    const previous = archivedRef.current
     const abort = new AbortController()
+    ready.signal.addEventListener('abort', () => abort.abort(), { signal: abort.signal })
     const mine = ++archiveGeneration.current
     void retryWhileAgentRestarting(
       () => api.sessions.list({ q: view.q, archived: true, limit: pageSize }, { signal: abort.signal }),
@@ -308,7 +317,7 @@ export function useSessionList(enabled: boolean) {
       if (result.ok) {
         const page = result.value
         memory.listed(page.sessions)
-        setArchived((now) => ({ rows: merged(now.rows, page.sessions), cursor: page.nextCursor }))
+        setArchived((now) => refreshed(previous, now, page))
         setArchivedLoading(false)
         return
       }
@@ -365,7 +374,7 @@ export function useSessionList(enabled: boolean) {
     clearTimeout(countsTimer.current)
     const run = () => {
       const revision = archives.revision()
-      if (readAborted() || revision === undefined) {return}
+      if (readAborted() || document.hidden || revision === undefined) {return}
       void api.sessions
         .list({ limit: 1 })
         .then((page) => {
@@ -383,44 +392,6 @@ export function useSessionList(enabled: boolean) {
     }
     countsTimer.current = setTimeout(run, delayMs)
   }, [archives, applyCounts, memory])
-  useEffect(() => () => {
-    clearTimeout(countsTimer.current)
-    resyncAbort.current?.abort()
-  }, [])
-
-  /** A reconnected stream missed what changed while it was away: the first page tells, without dropping the pages below. */
-  const resync = useEffectEvent(() => {
-    const current = viewRef.current
-    if (current === undefined) {return}
-    resyncAbort.current?.abort()
-    const abort = new AbortController()
-    resyncAbort.current = abort
-    const mine = generation.current
-    const revision = archives.revision()
-    void retryWhileAgentRestarting(
-      () => api.sessions.list({ scope: current.scope, q: current.q, limit: pageSize }, { signal: abort.signal }),
-      {
-        signal: abort.signal,
-        onRestarting: (value) => {
-          if (generation.current === mine) {markRestarting('list', value)}
-        },
-      },
-    ).then((result) => {
-      if (generation.current !== mine || readAborted(abort.signal)) {return}
-      if (result.ok) {
-        const page = result.value
-        memory.listed(page.sessions)
-        applyCounts(page, revision)
-        setLive((now) => (now.cursor === null
-          ? { rows: page.sessions, cursor: page.nextCursor }
-          : { rows: resynced(now.rows, page.sessions), cursor: now.cursor }))
-        setLoading(false)
-        return
-      }
-      if (!result.aborted) {warn('Refreshing the session list failed', result.error)}
-    })
-  })
-
   const apply = useEffectEvent((event: Exclude<SessionListEvent, { type: 'ready' }>) => {
     setWorkRevision(n => n + 1)
     removals.record(event)
@@ -463,43 +434,38 @@ export function useSessionList(enabled: boolean) {
 
   useEffect(() => {
     if (!enabled) {return}
-    const abort = new AbortController()
-    const waiter = createRetryWaiter(abort.signal)
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {waiter.wake()}
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('online', onVisible)
-    void watchSessionListLoop({
-      async *watch(signal) {
-        try {yield* api.sessions.watchList({ signal })}
-        finally {
-          removals.clear()
-          if (!readAborted(signal)) {
-            memory.interrupted()
-            memoryGuard.current?.()
+    return whileVisible(signal => {
+      const waiter = createRetryWaiter(signal)
+      window.addEventListener('online', waiter.wake, { signal })
+      signal.addEventListener('abort', () => clearTimeout(countsTimer.current), { once: true })
+      void watchSessionListLoop({
+        async *watch(signal) {
+          try {yield* api.sessions.watchList({ signal })}
+          finally {
+            removals.clear()
+            if (!readAborted(signal)) {
+              memory.interrupted()
+              memoryGuard.current?.()
+            }
           }
-        }
-      },
-      signal: abort.signal,
-      onReady: () => {
-        archives.clear()
-        if (listening.current) {resync()}
-        listening.current = true
-        setReady(true)
-        setWorkRevision(n => n + 1)
-      },
-      onEvent: apply,
-      onRestarting: (value) => markRestarting('watch', value),
-      onError: (error) => warn('Watching sessions failed', error),
-      wait: waiter.wait,
+        },
+        signal,
+        onReady: () => {
+          archives.clear()
+          // A missed archive event must not keep overriding the returning page or snapshot.
+          if (archives.revision() !== undefined) {
+            archivedStateRef.current = {}
+            setArchivedState(archivedStateRef.current)
+          }
+          setReady({ signal })
+          setWorkRevision(n => n + 1)
+        },
+        onEvent: apply,
+        onRestarting: (value) => markRestarting('watch', value),
+        onError: (error) => warn('Watching sessions failed', error),
+        wait: waiter.wait,
+      })
     })
-    return () => {
-      abort.abort()
-      waiter.wake()
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('online', onVisible)
-    }
   }, [enabled, markRestarting, removals, archives, memory])
 
   const rename = async (id: string, title: string) => {

@@ -118,16 +118,20 @@ export class Computer extends DurableObject<Env> {
     return this.settings.environment.snapshot()
   }
 
-  context(id: string, question = '') {
+  context(id: string, question = '', currentProject?: string) {
     const row = this.index.chat(id)
+    const session = { ...summary(row), cwd: this.index.project(row.project).path }
+    const privateChat = !row.shared && !row.archived
+    if (privateChat && currentProject === row.project) {
+      return { session, providerRevision: this.settings.modelRevision }
+    }
     const { models, model, modelRevision } = this.settings.view()
     const chosen = models.find((m) => modelKey(m) === model)
-    const privateChat = !row.shared && !row.archived
     const defaults = privateChat ? this.index.defaults(row.project) : []
     const brief = privateChat ? this.index.brief(row.project) : { revision: '', body: '' }
     const recall = privateChat ? this.memory.recall(id, row.project, question) : { memory: '' }
     return {
-      session: { ...summary(row), cwd: this.index.project(row.project).path },
+      session,
       model: chosen ? { provider: chosen.provider, id: chosen.id } : { provider: 'openai', id: 'gpt-4.1-mini' },
       providerRevision: modelRevision,
       thinking: chosen?.thinkingLevel,

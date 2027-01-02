@@ -15,7 +15,7 @@
     "cloud:build": "bun run build && wrangler deploy --dry-run --outdir .wrangler/bundle",
     "cloud:dev": "bun run build && wrangler dev",
     "cloud:deploy": "bun run build && wrangler deploy",
-    "cloud:test": "bun run cloud:build && node --test --test-concurrency=1 deploy/cloudflare/owner-check.mjs deploy/cloudflare/check.mjs",
+    "cloud:test": "bun run cloud:build && node --test --test-concurrency=1 deploy/cloudflare/owner-check.mjs deploy/cloudflare/check.mjs deploy/cloudflare/workspace-cost.mjs deploy/cloudflare/chat-cost.mjs",
     "start": "bun scripts/dev.ts --production",
     "test": "bun test && bun scripts/check-server-boundary.ts",
     "typecheck": "bun check -b",
