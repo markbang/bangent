@@ -54,10 +54,10 @@ export async function prepare(headers: Headers, body: PromptBody | AnswerAction,
   return { data, receipt, previous, whenBusy } as const
 }
 
-export async function withAttachments(data: InputData, computer: Computer, sessionId: string): Promise<UserInput> {
-  if (!data.attachments?.length) {return data.text}
+export async function withAttachments(data: InputData, computer: Computer, sessionId: string, contentText = data.text): Promise<UserInput> {
+  if (!data.attachments?.length) {return contentText}
   const content: Exclude<UserInput, string> = []
-  if (data.text) {content.push({ type: 'text', text: data.text })}
+  if (contentText) {content.push({ type: 'text', text: contentText })}
   let bytes = 0
   for (const id of data.attachments) {
     const file = await computer.attachment(id, sessionId).catch(() => {throw new ClientError('attachment-not-found', 404)})

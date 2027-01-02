@@ -22,6 +22,7 @@ export const paths = {
   storage: (project: string) => `/api/projects/${segment(project)}/storage`,
   brief: (project: string) => `/api/projects/${segment(project)}/brief`,
   settings: '/api/settings',
+  piResources: '/api/settings/pi-resources',
   settingsDiagnostics: '/api/settings/diagnostics',
   settingsProviders: '/api/settings/providers',
   discoverModels: '/api/settings/providers/discover',

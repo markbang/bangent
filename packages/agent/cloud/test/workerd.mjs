@@ -1,3 +1,4 @@
+import { Response } from 'miniflare'
 import { build } from 'esbuild'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { githubFixture } from './github.mjs'
@@ -208,6 +209,62 @@ try {
   const once = await watch(4, 'ci')
   check(once.notice.includes('Not all checks passed'), 'skipped and neutral are not success')
   process.stdout.write('workerd: required checks, GitHub read permissions and one-shot CI OK\n')
+  let webRequests = 0
+  options.outboundService = async request => {
+    webRequests++
+    const url = new URL(request.url)
+    if (url.origin === 'https://mcp.exa.ai') {
+      return Response.json({ result: { content: [{ text: 'Title: Example\nURL: https://example.org/\nText: matches the query.' }] } })
+    }
+    if (url.origin === 'https://example.org') {
+      return new Response('<script>SECRET_SCRIPT</script><p>Cloud document</p>', { headers: { 'Content-Type': 'text/html' } })
+    }
+    return new Response(null, { status: 403 })
+  }
+  await restart()
+  const adapters = '/api/sessions/adapt'
+  async function adapterPrompt(text, chat = adapters) {
+    await json(`${chat}/prompt`, { text })
+    return until(() => json(chat), page => !page.view.running)
+  }
+  const call = (tool, args = {}, chat) => adapterPrompt(`tool:${tool} ${JSON.stringify(args)}`, chat).then(answer)
+  await adapterPrompt('original-turn with a distinctive fact: violet tulips')
+  const status = await call('acp_status')
+  check(status.includes('turns'), `adapter loadout: ${status}`)
+  const start = JSON.parse(status.slice(6)).turns[0].id
+  const foldedReply = await call('compress', { start, end: start, summary: 'garden' })
+  check(foldedReply.includes('Folded'), `fold: ${foldedReply}`)
+  const foldId = Number(/id=(\d+)/.exec(foldedReply)[1])
+  await restart()
+  check((await call('acp_status')).includes('"folded":true'), 'active fold after restart')
+  check((await call('search_context', { query: 'tulips' })).includes('original-turn'), 'search original')
+  check((await call('decompress', { id: foldId })).includes('restored'), 'reversible fold')
+  check(!(await call('acp_status')).includes('"folded":true'), 'unfold complete')
+  const pageText = await call('fetch_content', { url: 'https://example.org' })
+  check(pageText.includes('Cloud document') && !pageText.includes('SECRET_SCRIPT'), `bounded html: ${pageText}`)
+  const responseId = /responseId=([\w-]+)/.exec(pageText)[1]
+  check((await call('get_search_content', { responseId })).includes('Cloud document'), 'retrieve cached web content')
+  check(!(await call('get_search_content', { responseId }, '/api/sessions/adapt2')).includes('Cloud document'), 'cache isolation')
+  check((await call('web_search', { query: 'test' })).includes('matches the query'), 'Exa MCP')
+  check((await call('source_check', { claim: 'test' })).includes('snippet'), 'source review')
+  await call('fetch_content', { url: 'https://127.0.0.1/' })
+  await call('fetch_content', { url: 'https://example.org/' }, '/api/sessions/disabled')
+  check(webRequests === 3, 'private addresses and disabled tools never dispatch')
+  check((await call('read_media', { path: 'docs/example.pdf' })).includes('Ran pdftotext'), 'device PDF extraction')
+  check((await call('read_media', { path: '../not-allowed.mp4' })).includes('Invalid project media'), 'project paths only')
+  const receipt = await call('bg_run', { command: 'delayed' })
+  const job = JSON.parse(receipt.slice(6))
+  check(job.state === 'running', 'released conversation during job')
+  check(!(await call('bg_status', {}, '/api/sessions/adapt2')).includes(job.id), 'job isolation')
+  await restart()
+  await until(() => json(adapters), page => notices(page).some(text => text.includes(job.id)))
+  check((await call('bg_result', { id: job.id })).includes('Ran delayed'), 'resumed, not restarted')
+  await json(`${adapters}/prompt`, { text: 'tool:bg_delegate {"task":"review sample"}' })
+  const confirm = await until(() => json(adapters), page => page.view.dialogs.length)
+  await json(`${adapters}/ui/${confirm.view.dialogs[0].id}`, { confirmed: true })
+  const delegated = await until(() => json(adapters), page => notices(page).some(text => text.includes('bg_delegate')))
+  check(notices(delegated).some(text => text.includes('bg_delegate: succeeded')), `delegate: ${notices(delegated)}`)
+  process.stdout.write('workerd: Web Access, context edits, job ownership, cold completion and confirmed reviews OK\n')
   options.bindings = {}
   options.outboundService = providerFixture
   await restart()

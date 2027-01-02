@@ -69,6 +69,8 @@ export class Docker extends Supervisor {
       '--pids-limit', '512', '--cpus', String(cpus), '--memory', `${memoryMiB}m`,
       ...(attached ? ['--interactive', '--log-driver', 'none'] : ['--log-driver', 'local', '--log-opt', 'max-size=16m', '--log-opt', 'max-file=2']),
       '--tmpfs', '/tmp:rw,nosuid,nodev,size=512m,mode=1777', '--env', 'HOME=/cache', '--workdir', '/workspace',
+      '--env', 'BANGENT_HOME=/pi-home',
+      '--mount', `type=bind,src=${join(task.root, 'pi-home')},dst=/pi-home,readonly,bind-recursive=disabled`,
       '--env', 'BANGENT_WORKSPACE=/workspace', '--env', 'BANGENT_MOUNTS=/mnt',
       '--mount', `type=bind,src=${join(task.root, 'workspace')},dst=/workspace`,
       '--mount', `type=bind,src=${join(task.root, 'cache')},dst=/cache`,

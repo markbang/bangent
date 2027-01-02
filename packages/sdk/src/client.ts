@@ -1,3 +1,4 @@
+import type { PiChange, PiPreferences } from '@bangent/protocol'
 import { encodeMemoryProject, foldedTranscript, memoryPageHeader, memoryProjectHeader, paths, richViewsHeader } from '@bangent/protocol';
 import type { AnswerAction, CurrentAnswer, FirstMemoryFrame, FollowUpAction, FollowUpsAnswer, Workbench } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
@@ -197,6 +198,8 @@ export function createClient({ baseUrl = '', collections: lists, richViews, fetc
       saveBrief: (id: string, brief: ProjectBrief) => read<ProjectBrief>(paths.brief(id), jsonBody('PUT', brief)),
     },
     settings: {
+      pi: (project?: string, options?: CallOptions) => read<PiPreferences>(paths.piResources + (project ? `?project=${encodeURIComponent(project)}` : ''), { ...options }),
+      changePi: (body: PiChange) => read<PiPreferences>(paths.piResources, jsonBody('PUT', body)),
       get: (options?: CallOptions) => read<SettingsView>(paths.settings, { ...options }),
       diagnostics: (options?: CallOptions) => read<DiagnosticsReport>(paths.settingsDiagnostics, { ...options }),
       saveProvider: (provider: string, body: ProviderBody) => read<SettingsView>(paths.settingsProvider(provider), jsonBody('PUT', body)),

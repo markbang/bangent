@@ -14,7 +14,7 @@ export function hostJob({ dir, root, environment }: JobContext) {
   const { HOME, USER, LOGNAME, LANG, LC_ALL, PATH, TMPDIR, SHELL } = Bun.env
   const child = Bun.spawn(['/bin/bash', '-c', 'exec 2>&1; exec /bin/bash "$1"', 'bangent-node', join(root, 'job.sh')], {
     cwd, detached: true, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore',
-    env: { ...environment, HOME, USER, LOGNAME, LANG, LC_ALL, PATH, TMPDIR, SHELL, BANGENT_WORKSPACE: cwd, BANGENT_MOUNTS: join(dir, 'mounts') },
+    env: { ...environment, HOME, USER, LOGNAME, LANG, LC_ALL, PATH, TMPDIR, SHELL, BANGENT_WORKSPACE: cwd, BANGENT_HOME: join(root, 'pi-home'), BANGENT_MOUNTS: join(dir, 'mounts') },
   })
   return {
     child,

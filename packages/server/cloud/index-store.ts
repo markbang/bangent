@@ -99,6 +99,7 @@ export class Index {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS settings(id TEXT PRIMARY KEY,value TEXT);
       CREATE TABLE IF NOT EXISTS logins(key TEXT PRIMARY KEY,csrf TEXT,generation TEXT,seen INTEGER,expires INTEGER);
       CREATE TABLE IF NOT EXISTS failures(ip TEXT PRIMARY KEY,n INTEGER,since INTEGER);
+      CREATE TABLE IF NOT EXISTS pi_scope(id TEXT PRIMARY KEY,home INTEGER DEFAULT 0,trusted INTEGER DEFAULT 0,mount INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT UNIQUE);
       CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,project TEXT,title TEXT,manual INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,shared INTEGER DEFAULT 0,
         running INTEGER DEFAULT 0,waiting INTEGER DEFAULT 0,scheduled INTEGER DEFAULT 0,prompted INTEGER DEFAULT 0,result TEXT,outcome TEXT,created INTEGER,updated INTEGER,deleted INTEGER);
@@ -120,7 +121,8 @@ export class Index {
     sql.exec(`CREATE INDEX IF NOT EXISTS project_memory ON memories(scope,at DESC,seq DESC);
       UPDATE memories SET scope=(SELECT project FROM chats WHERE id=source) WHERE scope IS NULL`)
     if (!this.sql.exec('SELECT 1 FROM projects LIMIT 1').toArray().length) {
-      this.createProject('Home')
+      const { id } = this.createProject('Home')
+      this.sql.exec('INSERT INTO pi_scope(id,home) VALUES(?,1)', id)
     }
   }
 

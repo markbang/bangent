@@ -14,7 +14,9 @@ export async function tuningFixture(request) {
   if ((!builtin && url.origin !== 'https://lab.invalid') || url.pathname !== '/v1/responses' ||
       request.headers.get('authorization') !== `Bearer ${credential}`) {return new Response(null, { status: 403 })}
   const body = await request.json()
-  calls.push({ builtin, model: body.model, effort: body.reasoning?.effort, max: body.max_output_tokens, tools: !!body.tools?.length })
+  const payload = JSON.stringify(body)
+  const resources = ['GLOBAL-resource-fixture', 'LOCAL-resource-fixture', 'A skill description'].every(value => payload.includes(value)) && !payload.includes('HIDDEN-skill-body')
+  calls.push({ builtin, resources, model: body.model, effort: body.reasoning?.effort, max: body.max_output_tokens, tools: !!body.tools?.length })
   return reply('openai-responses', 'OK', { input_tokens: 2048, output_tokens: 16, total_tokens: 2064 })
 }
 
@@ -84,6 +86,7 @@ export async function tuningChecks({ send, json, check, until, answer, restart }
   check((await prompt('/api/sessions/legacy-level')).effort === 'low', 'legacy context thinking')
   process.stdout.write('workerd: model selection, revision changes, built-in requests, restore and cold start OK\n')
 
+  check((await prompt('/api/sessions/adapt-wire')).resources, 'global + project instructions and progressive skill loading on wire')
   const tiny = '/api/sessions/tiny'
   check((await json(`${tiny}/stats`)).contextUsage.contextWindow === 96_000, 'initial window before live resize')
   await configure({ 'lab/new/model': { thinkingLevels: ['low'], contextWindow: 4096, maxTokens: 128 } })
