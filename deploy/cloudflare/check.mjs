@@ -255,6 +255,25 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
     const { messages } = (await json(scoped)).view
     return messages.at(-1).content[0].text
   }
+  const platform = async (action, args = {}) => {
+    const reply = await prompt(`tool:bangent ${JSON.stringify({ action, ...args })}`)
+    assert.match(reply, /^Fake: \{/)
+    return JSON.parse(reply.slice(6))
+  }
+  const inspected = await platform('platform.inspect')
+  assert.equal(inspected.projectId, projectId)
+  assert.equal(`/api/sessions/${inspected.sessionId}`, scoped)
+  const child = await platform('session.start', { prompt: 'Hello from parent', model: { provider: 'fake', id: 'fake' } })
+  const sessionId = child.session.id
+  assert.equal(child.link, `/s/${sessionId}`)
+  assert.equal(child.session.project, projectId)
+  const childView = async () => (await json(`/api/sessions/${sessionId}`)).view
+  await until(async () => !(await childView()).running)
+  assert.equal((await platform('session.read', { sessionId })).reply, 'Fake: Hello from parent')
+  await platform('session.send', { sessionId, text: 'Continue here' })
+  await until(async () => !(await childView()).running)
+  assert.equal((await childView()).messages.at(-1).content[0].text, 'Fake: Continue here')
+  assert.equal((await platform('session.read')).session.id, inspected.sessionId)
   assert.equal(await prompt('/review "a b" c'), 'Fake: Review a b / c / last')
   assert.match(await prompt('/skill:style test'), /Local skill text/)
   assert.ok(!(await prompt('tool:acp_status {}')).includes('"turns"'))

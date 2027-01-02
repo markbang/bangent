@@ -12,7 +12,7 @@ const lifetime = 30 * 24 * 3600
 const idle = 7 * 24 * 3_600_000
 const token = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })
 
-export function loginRoutes(app: Hono<AuthEnv>, env: Env, sql: SqlStorage) {
+export function loginRoutes(app: Hono<AuthEnv>, env: Env, sql: SqlStorage, platform: WeakSet<Request>) {
   const account = deployment(sql, env)
   const sessions = new WeakMap<Request, string>()
   app.get(paths.health, (c) => c.json({ ok: !!account.owner }, account.owner ? 200 : 503))
@@ -23,6 +23,11 @@ export function loginRoutes(app: Hono<AuthEnv>, env: Env, sql: SqlStorage) {
       return c.text('Owner unavailable. Check the Worker secrets for this deployment.', 503)
     }
     const user = { id: 'owner', email: owner?.email ?? '' }
+    // Only the Computer's in-process dispatch can mark a Request. No public header or bearer.
+    if (owner && platform.delete(c.req.raw)) {
+      c.set('user', user)
+      return next()
+    }
     const login = getCookie(c, sessionCookie)
     const hash = owner && login && login.length <= 128 ? await sessionKey(owner, login) : undefined
     if (hash) {

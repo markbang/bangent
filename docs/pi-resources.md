@@ -18,6 +18,10 @@ Use YAML `name` and `description` in `SKILL.md`. The model gets the catalog, the
 
 **Optional device mirror:** upgrade all eligible devices to `bangent-node` 0.5.0+ and restart the clients. Enable under the global scope only if all projects and devices are trusted. New commands receive instructions, skills including scripts, and templates in `$BANGENT_HOME`, not credentials or settings. Up to 256 files and 1 MiB including paths. Docker mounts read-only; host copies are disposable. Changes do not sync back; `$HOME` stays unchanged. An unavailable mirror or incompatible device prevents launch. Switching Home turns mirroring off. Commands in Home itself still check out that entire project.
 
+## Built-in platform tool
+
+Private Cloudflare Chats include [`bangent`](platform-client.md) without installing an extension, configuring an API key or connecting a device. Ask “Start a Chat in this project to review test coverage and give me its link.” `session.start` inherits the project by default; use `session.send` to continue and `session.read` to check progress and replies. Shared and archived Chats cannot initiate platform calls. Manage provider credentials in Settings.
+
 ## Built-in adapters
 
 In **Settings → Pi extensions**, search by name and check to enable globally, or set and reset overrides for trusted projects. `settings.json` preserves other settings: `{"bangentExtensions":{"pi-web-access":true,"pi-background-tasks":false}}`. A known `npm:name` string in `packages` or `extensions/name.ts`, `extensions/name/index.js` or `extensions/name/package.json` selects the built-in adapter unless overridden (`null` inherits). Other extension files are listed only. **No npm install, code import, TUI or upstream proxy.** These are independent implementations, not bundled copies of the upstream packages.

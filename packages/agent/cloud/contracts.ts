@@ -26,6 +26,7 @@ export type SessionContext = {
   nodeId?: string
 }
 export type Computer = {
+  platform(caller: string, request: Request): Promise<Response>
   changeDefault(id: string, change: ChangeProjectDefault): Promise<void>
   saveBrief(id: string, previous: string, body: string): Promise<void>
   context(id: string, question?: string, currentProject?: string): Promise<SessionContext | Pick<SessionContext, 'session' | 'providerRevision'>>

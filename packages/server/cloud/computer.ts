@@ -17,6 +17,22 @@ import { projectRoutes } from './projects'
 import { grace, sessionRoutes } from './sessions'
 import { Settings } from './settings'
 
+// Keep login, credentials, confirmations and device management outside tool dispatch.
+function platformRoute(request: Request) {
+  const path = new URL(request.url).pathname
+  const method = request.method
+  if (path === '/api/projects' || path === '/api/sessions') {return method === 'GET' || method === 'POST'}
+  if (path === '/api/settings') {return method === 'GET'}
+  if (path === '/api/settings/model' || path === '/api/settings/model-overrides') {return method === 'PUT'}
+  const session = /^\/api\/sessions\/[\w-]+(?:\/([\w-]+))?$/.exec(path)
+  if (!session) {return false}
+  const op = session[1]
+  if (!op) {return ['GET', 'PATCH', 'DELETE'].includes(method)}
+  if (method === 'GET') {return ['models', 'commands', 'fork-points', 'files', 'preview'].includes(op)}
+  if (method === 'PUT') {return op === 'draft'}
+  return method === 'POST' && ['prompt', 'abort', 'model', 'thinking', 'compact', 'fork', 'clone', 'bash', 'attachments'].includes(op)
+}
+
 export class Computer extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql
   private readonly index = new Index(this.sql)
@@ -24,6 +40,7 @@ export class Computer extends DurableObject<Env> {
   private readonly memory: CloudMemory
   private readonly settings: Settings
   private readonly app = new Hono<AuthEnv>()
+  private readonly platformRequests = new WeakSet<Request>()
 
   constructor(ctx: DurableObjectState, env: Env, catalog: Catalog, probe: Probe) {
     super(ctx, env)
@@ -43,7 +60,7 @@ export class Computer extends DurableObject<Env> {
       }
       return c.json({ title: row.title, messages })
     })
-    this.memory = new CloudMemory(index, loginRoutes(app, env, this.sql))
+    this.memory = new CloudMemory(index, loginRoutes(app, env, this.sql, this.platformRequests))
     this.settings.routes(app)
     piRoutes(app, env, index)
     sessionRoutes(app, env, index, () => this.schedule())
@@ -110,6 +127,16 @@ export class Computer extends DurableObject<Env> {
       return new Response(null, {status:302, headers: { location: '/settings', 'cache-control': 'no-store' }})
     }
     return response
+  }
+
+  /** Durable Object RPC only. Recheck the caller on every step of multi-request actions. */
+  async platform(caller: string, request: Request) {
+    const row = this.index.chat(caller)
+    if (row.shared || row.archived || !platformRoute(request)) {
+      return Response.json({ error: { code: 'forbidden', message: 'Unavailable to this Chat.' } }, { status: 403 })
+    }
+    this.platformRequests.add(request)
+    return this.app.fetch(request)
   }
 
   customProviders() {
