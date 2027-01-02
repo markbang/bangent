@@ -33,14 +33,15 @@ import { recentSessionsForProject } from './recent-sessions-model'
 import { MarkdownExportStatus } from './markdown-export-status'
 import { useMarkdownExport } from './use-markdown-export'
 import { FileIndex } from './file-index'
-import { FilePanel, PreviewContext } from './file-preview';
-import type { PreviewTarget } from './file-preview';
+import { PreviewContext } from './preview-context'
+import type { PreviewTarget } from './preview-context'
 import type { FileScope } from './use-file-search'
 import { ShareSessionDialog } from './share-session-dialog'
 import { lastFollowUpActivity } from './follow-ups'
 import { FollowUpsDialog } from './follow-ups-dialog'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
-import { MessageList } from './message-list'
+import type { MessageList as Messages } from './message-list'
+import type { HistoryMatchView as HistoryMatch } from './history-location'
 import { ReplyEditsContext, sameAnswer } from './reply-edits'
 import type { ReplyEdits } from './reply-edits'
 import { railStyles } from './rail-styles'
@@ -54,7 +55,6 @@ import type { SessionLoad } from './use-session'
 import { HistoryEdge, HistoryEdgeSpace } from './history-edge'
 import { useTranscriptWindow } from './use-transcript-window'
 import { useReadingPosition } from './use-reading-position'
-import { HistoryMatchView } from './history-location'
 import { useHistorySearch } from './use-history-search'
 import { TranscriptSearchBar } from './transcript-search-bar'
 import { outputSpeed } from './usage'
@@ -76,6 +76,7 @@ import { useWorkspacePanes } from './use-workspace-panes'
 import { useSettingsNavigation } from '../settings/use-settings-navigation'
 import type { SettingsLocation } from '../settings/sections'
 
+const FilePanel = lazy(() => import('./file-preview').then(module => ({ default: module.FilePanel })))
 const SettingsPage = lazy(() => import('../settings/settings-page').then(module => ({ default: module.SettingsPage })))
 
 type DialogFeedback = { dialog: string; status?: Awaited<ReturnType<typeof answerDialog>> }
@@ -185,7 +186,26 @@ function useDraftFocus(ref: RefObject<HTMLTextAreaElement | null>, session: stri
 
 const desk = () => typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches
 
-export function ChatPage({ sessionId: routeId, project: routeProject, readingOwner }: { sessionId?: string; project?: string; readingOwner?: string | undefined }) {
+// The session route owns both renderers so a direct visit still preloads them before scroll restoration.
+type ChatPageProps =
+  | {
+      project?: string
+      prepareTranscript: () => void
+      sessionId?: never
+      readingOwner?: never
+      MessageList?: never
+      HistoryMatchView?: never
+    }
+  | {
+      sessionId: string
+      readingOwner: string | undefined
+      MessageList: typeof Messages
+      HistoryMatchView: typeof HistoryMatch
+      project?: never
+      prepareTranscript?: never
+    }
+
+export function ChatPage({ sessionId: routeId, project: routeProject, readingOwner, prepareTranscript, MessageList, HistoryMatchView }: ChatPageProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const memory = useFirstMemory()
@@ -896,6 +916,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const startSession = async (text: string, files: ReadonlyArray<File>, behavior?: 'followUp') => {
     const signal = actionSignal()
     if (signal.aborted || awaitingProject || (plainFirst && unsent.full)) {return}
+    prepareTranscript?.()
     const finish = plainFirst ? unsent.begin(currentProject, prompt, () => {
       creation.current++
       setStarting(false)
@@ -1128,6 +1149,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const list = (sheet: boolean) => (
     <ConversationList
       sheet={sheet}
+      prepareTranscript={prepareTranscript}
       projects={projects}
       sessions={visibleSessions}
       unconfirmed={rail.unconfirmed}
@@ -1172,17 +1194,19 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     composerInput.current?.focus()
   }
   const filePanel = preview && fileScope ? (
-    <FilePanel key={`${fileScope.kind}:${fileScope.id}`} mobile={stacked} selectSession={selectSession} scope={fileScope} target={preview.target}
-      session={view && cwd !== undefined ? { cwd, base, messages: view.messages } : undefined}
-      reference={editorDisabled ? undefined : referencePreview}
-      full={fullFiles} toggleFull={() => setPreview({ ...preview, full: !fullFiles })}
-      open={(target) => setPreview({ ...preview, target })} back={() => setPreview({ ...preview, target: null })} close={closePreview} />
+    <Suspense fallback={<p role="status" {...props(styles.notice)}>{t('common.loading')}</p>}>
+      <FilePanel key={`${fileScope.kind}:${fileScope.id}`} mobile={stacked} selectSession={selectSession} scope={fileScope} target={preview.target}
+        session={view && cwd !== undefined ? { cwd, base, messages: view.messages } : undefined}
+        reference={editorDisabled ? undefined : referencePreview}
+        full={fullFiles} toggleFull={() => setPreview({ ...preview, full: !fullFiles })}
+        open={(target) => setPreview({ ...preview, target })} back={() => setPreview({ ...preview, target: null })} close={closePreview} />
+    </Suspense>
   ) : null
 
   const recent = sessionId === undefined && !sessionsLoading && !prompt.trim() && attachments.length === 0 && asks.length === 0 &&
     listQuery.trim() === '' && projectList !== undefined && (currentProject === '.' || activeProject !== undefined)
     ? recentSessionsForProject(visibleSessions, currentProject) : []
-  const recentWork = recent.length > 0 ? <RecentSessions sessions={recent} onSelect={session => selectSession(session.id, true)} /> : null
+  const recentWork = recent.length > 0 ? <RecentSessions prepareTranscript={prepareTranscript} sessions={recent} onSelect={session => selectSession(session.id, true)} /> : null
   const notices = (view?.notices ?? []).filter((notice) => !hiddenNotices.has(notice.id))
   const hostError = view?.host.status === 'exited' ? view.host.error : undefined
   const widgets = Object.entries(view?.widgets ?? {})
@@ -1406,7 +1430,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messagePlaceholder)}><LoadingSkeleton kind="transcript" /></div> : null}
             {reading.waiting ? (
               <div {...props(page.column, styles.messagePlaceholder)}><p role="status" {...props(styles.notice)}>{t('transcript.loading')}</p></div>
-            ) : hasMessages || transcriptWindow.start || transcriptWindow.apart ? (
+            ) : MessageList && (hasMessages || transcriptWindow.start || transcriptWindow.apart) ? (
               <div ref={observeContent} {...props(page.column, styles.messageGutters)} style={{ minHeight: reading.previewHeight }}>
                 <div {...props(styles.messages)}>
                   {history && base > 0 ? <HistoryEdgeSpace /> : null}
@@ -1436,7 +1460,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               </div>
             ) : null}
           </div>
-          {location ? <PreviewContext value={previewContext}><HistoryMatchView key={`${location.highlight.messageId}:${location.highlight.messageSlot}:${location.highlight.stepId}:${location.highlight.slot}:${location.highlight.range.start}`} location={location} /></PreviewContext> : null}
+          {location && HistoryMatchView ? <PreviewContext value={previewContext}><HistoryMatchView key={`${location.highlight.messageId}:${location.highlight.messageSlot}:${location.highlight.stepId}:${location.highlight.slot}:${location.highlight.range.start}`} location={location} /></PreviewContext> : null}
           {!location && !firstPrompt && hasMessages && !reading.waiting ? <ScrollRail container={scrollRef} onJump={scrollToTurn} /> : null}
           {!location && !firstPrompt && hasMessages && (reading.waiting || reading.previewHeight || showJump) ? (
             <div {...props(styles.jumpWrap)}>

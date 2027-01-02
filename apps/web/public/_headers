@@ -1,0 +1,7 @@
+# Vite content hashes and versioned local fonts only. Documents, sw.js and APIs stay live.
+/assets/*.js
+  Cache-Control: public, max-age=31536000, immutable
+/assets/*.css
+  Cache-Control: public, max-age=31536000, immutable
+/assets/geist-1.9.2/*
+  Cache-Control: public, max-age=31536000, immutable

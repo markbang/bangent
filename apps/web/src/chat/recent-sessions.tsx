@@ -74,11 +74,12 @@ const styles = create({
 })
 
 type Props = {
+  prepareTranscript?: (() => void) | undefined
   sessions: ReadonlyArray<Session>
   onSelect: (session: Session) => void
 }
 
-export function RecentSessions({ sessions, onSelect }: Props) {
+export function RecentSessions({ sessions, onSelect, prepareTranscript }: Props) {
   const { t, locale } = useI18n()
   const now = useSessionNow()
   return (
@@ -96,6 +97,8 @@ export function RecentSessions({ sessions, onSelect }: Props) {
                 block
                 variant="quiet"
                 data-testid="recent-session-row"
+                onPointerEnter={prepareTranscript}
+                onFocus={prepareTranscript}
                 aria-label={statusText ? t('nav.openSessionNamedStatus', { title, status: statusText }) : t('nav.openSessionNamed', { title })}
                 title={title}
                 style={styles.row}

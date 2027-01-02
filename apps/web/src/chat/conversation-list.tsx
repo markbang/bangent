@@ -12,13 +12,14 @@ import { readablePrompt } from './memory-text'
 import { sessionStatus } from './session-attention'
 import { railStyles } from './rail-styles'
 import { ScrollThumb } from './scroll-thumb'
-import { sessionTimePresentation, useSessionNow } from './session-time'
+import { sessionMonth, sessionTimePresentation, useSessionNow } from './session-time'
 
 /** The scope that shows every project's sessions. */
 export const allProjects = 'all'
 
 export interface ConversationListProps {
   sheet: boolean
+  prepareTranscript?: (() => void) | undefined
   projects: ReadonlyArray<Project>
   /** The page of live sessions the rail shows: the server has already matched the scope and the search. */
   sessions: ReadonlyArray<Session>
@@ -446,6 +447,7 @@ const localDay = (time: number) => {
 
 export function ConversationList({
   sheet,
+  prepareTranscript,
   projects,
   sessions: allSessions,
   unconfirmed,
@@ -564,6 +566,8 @@ export function ConversationList({
         block
         variant="quiet"
         data-testid="session-row"
+        onPointerEnter={prepareTranscript}
+        onFocus={prepareTranscript}
         data-chat-navigation=""
         data-archived={isArchivedRow ? 'true' : undefined}
         title={project ? `${label} — ${project}` : label}
@@ -705,7 +709,7 @@ export function ConversationList({
     if (age <= 7) {return t('nav.week')}
     if (age <= 30) {return t('nav.month')}
     if (age > 365) {return t('nav.older')}
-    return new Date(time).toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en-US', { year: 'numeric', month: 'long' })
+    return sessionMonth(time, locale)
   }
   const groups = shown.map(session => group(session.updatedAt))
   const live = (

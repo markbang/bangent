@@ -1,5 +1,4 @@
 import { createFileRoute, useRouter } from '@tanstack/react-router'
-import { useEffect } from 'react'
 import { ChatPage } from '../chat/chat-page'
 
 type SearchInput = { project?: unknown }
@@ -16,8 +15,9 @@ export const Route = createFileRoute('/_chat/')({
 function NewSessionPage() {
   const { project } = Route.useSearch()
   const router = useRouter()
-  useEffect(() => {
+  // Warm the transcript on intent, not on every visit to an empty composer.
+  const prepareTranscript = () => {
     void router.loadRouteChunk(router.routesById['/_chat/s/$sessionId'])
-  }, [router])
-  return <ChatPage project={project} />
+  }
+  return <ChatPage project={project} prepareTranscript={prepareTranscript} />
 }

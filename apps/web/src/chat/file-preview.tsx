@@ -3,7 +3,7 @@ import type { ImageContent } from '@bangent/sdk';
 import { Button, focusRing, Icon, IconButton, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, pointer, radius, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { reader } from './use-file-search'
 import type { FileScope } from './use-file-search'
@@ -11,13 +11,13 @@ import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
 import { page } from '../page-styles'
 import { changedPreview, mentionedPath } from './file-index';
-import type { FileIndex, PreviewSession } from './file-index';
+import type { PreviewSession } from './file-index'
+import { PreviewContext } from './preview-context'
+import type { PreviewTarget } from './preview-context'
 import { FileBrowser, fileIcon } from './file-browser'
 import { FileText, formattedFile } from './file-text'
 import { isPreviewImage, staticDocument } from './static-preview'
 
-export type PreviewTarget = { path: string } | { image: ImageContent; label: string }
-export const PreviewContext = createContext<{ cwd: string; files: FileIndex; open: (target: PreviewTarget) => void } | null>(null)
 const styles = create({
   link: {
     WebkitTapHighlightColor: 'transparent',
