@@ -5,6 +5,7 @@ import { color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { api } from '../api'
 import { useI18n } from '../i18n/locale'
+import { NodeCpu } from '../node-cpu'
 import { cached } from '../request-cache'
 import { whileVisible } from './while-visible'
 
@@ -96,7 +97,7 @@ function Activity({ rows }: { rows: Array<Trend> }) {
         <Plot history={history} field="cpu" />
         <Plot history={history} field="used" />
       </>}
-      {job.metrics && <div {...props(styles.row, styles.note)}><span>{t('activity.node')} CPU {percent(job.metrics.cpu)}</span>
+      {job.metrics && <div {...props(styles.row, styles.note)}><span>{t('activity.node')} <NodeCpu sample={job.metrics} /></span>
         <span>{bytes(job.metrics.used)} / {bytes(job.metrics.total)}</span></div>}
     </div>
   </Popover>
@@ -118,7 +119,7 @@ function NodeSummaryPanel({ nodes, open, setOpen }: { nodes: Array<NodeSummary>;
           <span>{node.online ? t('activity.count', { used: node.running }) : t('computer.offline')}</span>
           {node.queued > 0 && <span>{t('activity.queuedCount', { count: node.queued })}</span>}
         </div>
-        {node.metrics && <div {...props(styles.row, styles.number)}><span>CPU {percent(node.metrics.cpu)}</span>
+        {node.metrics && <div {...props(styles.row, styles.number)}><span><NodeCpu sample={node.metrics} /></span>
           <span>{bytes(node.metrics.used)} / {bytes(node.metrics.total)}</span></div>}
       </div>)}
     </div>

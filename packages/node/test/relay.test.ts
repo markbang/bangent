@@ -683,7 +683,7 @@ test.skipIf(process.getuid?.() === 0)('CLI and real host: local consent, direct 
       .toEqual({ output: 'slot-two\n', exitCode: 0 })
     const activity = '/api/nodes/activity?session=host-chat'
     await eventually(async () => JSON.stringify(await env.json(activity)).includes('"task":'), 10_000)
-    expect(await env.json(activity)).toMatchObject({ jobs: [{ state: 'running', metrics: { total: expect.any(Number) }, task: { cpu: expect.any(Number), used: expect.any(Number) } }] })
+    expect(await env.json(activity)).toMatchObject({ jobs: [{ state: 'running', metrics: { cores: expect.any(Number), total: expect.any(Number) }, task: { cpu: expect.any(Number), used: expect.any(Number) } }] })
     expect(JSON.stringify(await env.json(activity))).not.toContain('EXAMPLE_TOKEN')
     const journal = await Bun.file(join(home, 'active.json')).json()
     const local = join(home, journal.name, 'status.json')

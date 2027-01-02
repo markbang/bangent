@@ -86,7 +86,7 @@ export class NodeClient {
           if (!capabilities) { this.#send({ type: 'metrics', sample }); return }
           if (capabilities['metrics.system']) {
             this.#send({ type: 'telemetry', scope: 'node', values: {
-              'cpu.percent': sample.cpu, 'memory.used_bytes': sample.used, 'memory.total_bytes': sample.total,
+              'cpu.percent': sample.cpu, 'cpu.cores': sample.cores, 'memory.used_bytes': sample.used, 'memory.total_bytes': sample.total,
             } })
             nextIdle = Date.now() + 60_000
           }
