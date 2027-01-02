@@ -1,3 +1,4 @@
+import { piRoutes, scope } from './pi-resources'
 import { DurableObject } from 'cloudflare:workers'
 import { ApiError } from '@bangent/internal/http'
 import { delivered, publishNotice } from '@bangent/internal/ntfy'
@@ -44,6 +45,7 @@ export class Computer extends DurableObject<Env> {
     })
     this.memory = new CloudMemory(index, loginRoutes(app, env, this.sql))
     this.settings.routes(app)
+    piRoutes(app, env, index)
     sessionRoutes(app, env, index, () => this.schedule())
     this.memory.routes(app, env)
     const moving = new Set<string>()
@@ -114,6 +116,13 @@ export class Computer extends DurableObject<Env> {
     return this.settings.snapshot()
   }
 
+  async piMount() {
+    const { home, mount } = scope(this.index)
+    if (!home || !mount) {return}
+    const files = await this.env.WORKSPACES.getByName(home).piMount()
+    const active = scope(this.index)
+    if (active.mount && active.home === home) {return files}
+  }
   commandEnvironment() {
     return this.settings.environment.snapshot()
   }
@@ -130,6 +139,7 @@ export class Computer extends DurableObject<Env> {
       session: { ...summary(row), cwd: this.index.project(row.project).path },
       model: chosen ? { provider: chosen.provider, id: chosen.id } : { provider: 'openai', id: 'gpt-4.1-mini' },
       providerRevision: modelRevision,
+      pi: privateChat ? scope(this.index, row.project) : undefined,
       thinking: chosen?.thinkingLevel,
       defaults,
       brief,
@@ -212,6 +222,8 @@ export class Computer extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       this.sql.exec('INSERT INTO removed VALUES(?)', id)
       this.sql.exec('DELETE FROM projects WHERE id=?', id)
+      this.sql.exec('DELETE FROM pi_scope WHERE id=?', id)
+      this.sql.exec("UPDATE settings SET value=? WHERE id='pi-revision'", crypto.randomUUID())
       this.sql.exec('DELETE FROM briefs WHERE project=?', id)
       this.sql.exec('DELETE FROM preferences WHERE project=?', id)
       this.sql.exec('DELETE FROM memory_budget WHERE project=?', id)

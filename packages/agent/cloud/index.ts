@@ -7,7 +7,7 @@ import { openDurableObjectSqliteStorage } from '@earendil-works/pi-durable/stora
 import type {
   AnswerAction, BashBody, BashExecutionMessage, FollowUpAction, ModelRef, PromptBody, SessionResult, SharedSession, UiAnswer,
 } from '@bangent/protocol'
-import { answerReaderHeader } from '@bangent/protocol'
+import { answerReaderHeader, piAdapters } from '@bangent/protocol'
 import { answerFacts } from '../src/pi/current-answer'
 import { ClientError, sha256 } from './contracts';
 import type { Env, SessionContext } from './contracts';
@@ -21,6 +21,11 @@ import { Answer, commandFor, extension, finished, unavailable } from './tools'
 import { Chat, initial, terminalEntry, tokens, textOf, withUsage } from './transcript';
 import type { Saved, Terminal } from './transcript';
 import { archive, importArchive, points } from './archive'
+import { Background } from './background'
+import { webAccess } from './web-access'
+import { contextTools } from './context-tools'
+import { resources, expand } from './resources'
+import type { Resources } from './resources'
 import { commands, projectEditor } from './commands'
 
 export { catalog, probeProvider } from './models'
@@ -41,6 +46,7 @@ export class RuntimeDO extends DurableObject<Env> {
   private root!: Conversation
   private info!: SessionContext
   private projection = new Projection()
+  private loadout: Resources = { instructions: '', switches: {} }
   private sessionId = ''
   private line = Promise.resolve()
   private open = false
@@ -48,6 +54,21 @@ export class RuntimeDO extends DurableObject<Env> {
   private due = Infinity
   private polling = Infinity
   private readonly registry = new RuntimeModels(this.env)
+  private readonly background = new Background(this.ctx, this.env, {
+    info: () => this.info, arm: () => this.arm(this.harness.wake()), model: async () => (await this.state()).model,
+    notify: async job => {
+      if (this.history.entries.some(e => e.kind === 'bangent.notice' && e.data && typeof e.data === 'object' && 'job' in e.data && e.data.job === job.id)) {return}
+      const text = `Background · ${job.name}: ${job.state} · ${job.id}`
+      await this.root.commit(async tx => {
+        const chat = await tx.doc(Chat, this.root.id)
+        await tx.appendEntry(this.root.id, { kind: 'bangent.notice', data: { text, timestamp: Date.now(), job: job.id } })
+        chat.resultId = job.id
+      }, context)
+      this.events.send({ type: 'agent_settled', resultId: job.id, aborted: false })
+      this.ctx.waitUntil(notify(this.env, this.sessionId, 'background', job.id))
+      await this.computer.updateSession(this.sessionId, { result: { id: job.id, outcome: job.state === 'succeeded' ? 'reply' : 'error' } })
+    },
+  })
   private get models() {return this.registry.choices}
 
   private get computer() {return this.env.COMPUTER.getByName('owner')}
@@ -69,7 +90,7 @@ export class RuntimeDO extends DurableObject<Env> {
     return this.root.commit(async tx => edit(await tx.doc(Chat, this.root.id)), context)
   }
   private async arm(wake: Wake) {
-    const due = Math.min(wake.active || this.pending ? Date.now() + 60_000 : Infinity, wake.at ?? Infinity, this.due, this.polling)
+    const due = Math.min(wake.active || this.pending ? Date.now() + 60_000 : Infinity, wake.at ?? Infinity, this.due, this.polling, this.background.due)
     if (Number.isFinite(due)) {await this.ctx.storage.setAlarm(due)}
     else {await this.ctx.storage.deleteAlarm()}
   }
@@ -91,13 +112,25 @@ export class RuntimeDO extends DurableObject<Env> {
       return
     }
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage)
+    this.loadout = await this.ctx.storage.get<Resources>('loadout') ?? { instructions: '', switches: {} }
     const registry = createRegistry()
-    registry.install(extension(this.env, {
+    const core = extension(this.env, {
+      instructions: () => this.loadout.instructions,
       info: () => this.info, answer: () => this.history.answer, facts: () => answerFacts(this.history.branch),
       schedules: { read: async () => (await this.saved()).schedules, change: input => this.change(input) },
-    }))
+    })
+    const adapters = {
+      'pi-web-access': webAccess(this.env, this.ctx.storage, () => this.loadout.search),
+      'pi-background-tasks': this.background.extension(),
+      'billion-context': contextTools(() => this.root.context(context), () => this.history),
+    }
+    registry.install(core)
+    for (const item of Object.values(adapters)) {registry.install(item)}
     this.harness = await Harness.open(storage, {
-      registry, models: () => this.registry.active.models, settings: () => this.registry.active.settings,
+      registry, models: () => this.registry.active.models,
+      settings: () => ({ ...this.registry.active.settings, extensions: [core,
+        ...piAdapters.flatMap(id => this.loadout.switches[id] && !this.suspended ? [adapters[id]] : []),
+      ] }),
       onWake: wake => {void this.arm(wake).catch(() => this.ctx.abort('Alarm write failed'))},
     }, context)
     const { model, thinking } = this.info
@@ -123,11 +156,12 @@ export class RuntimeDO extends DurableObject<Env> {
     this.polling = saved.terminal ? Date.now() : Infinity
     this.nextSchedule(saved)
     await this.arm(this.harness.wake())
-    if (this.suspended) {await this.stop(saved)}
-    else {this.harness.resume()}
+    if (this.suspended) {await this.stop(saved); await this.background.suspend()}
+    else {await this.background.resume(); this.harness.resume()}
     if (this.pending) {this.report()}
   }
   async refresh() {return this.serialized(() => this.start())}
+  async stopBackground() {return this.serialized(() => this.background.suspend())}
 
   private report() {
     this.ctx.waitUntil(this.serialized(async () => {
@@ -177,6 +211,7 @@ export class RuntimeDO extends DurableObject<Env> {
         const saved = await this.saved()
         if (saved.terminal) {await this.poll(saved.terminal)}
         if (this.due <= Date.now()) {await this.deliver()}
+        if (this.background.due <= Date.now()) {await this.background.poll(!this.pending && !this.live.run)}
       }
       if (this.pending) {this.report()}
       await this.arm(this.harness.wake())
@@ -202,10 +237,16 @@ export class RuntimeDO extends DurableObject<Env> {
         return Response.json({ disposition: 'handled' })
       }
       if (!action) {await this.requireModel()}
-      const content = await withAttachments(data, this.computer, this.sessionId)
+      const bundle = action ? undefined : await resources(this.env, this.info)
+      const expanded = bundle && !data.bangentChange ? expand(data.text, bundle.commands) : data.text
+      const content = await withAttachments(data, this.computer, this.sessionId, expanded)
       if ('draftBase' in body && body.draftBase && body.draftBase !== await sha256(saved.draft)) {throw new ClientError('stale-draft', 409)}
       if (data.bangentChange && this.history.answer?.revision !== data.bangentChange.revision) {throw new ClientError('stale-answer', 409)}
       await this.arm({ active: true })
+      if (bundle && !this.live.run && !this.live.compactions?.length) {
+        this.loadout = bundle.loaded
+        await this.ctx.storage.put('loadout', this.loadout)
+      }
       const pending = crypto.randomUUID()
       await this.root.commit(async tx => {
         const chat = await tx.doc(Chat, this.root.id)
@@ -446,8 +487,10 @@ export class RuntimeDO extends DurableObject<Env> {
           return Response.json(op ? output : { ...output, draft: saved.draft, cursor: this.events.cursor, session: this.info.session })
         }
         case 'models': return Response.json({ models: this.models, thinkingLevels: (await this.state()).thinkingLevels })
-        case 'choices': return Response.json({ models: this.models, commands })
-        case 'commands': return Response.json({ commands })
+        case 'choices': case 'commands': {
+          const items = [...(await resources(this.env, this.info)).commands.values()].map(({ name, source, description }) => ({ name, source, description }))
+          return Response.json({ ...(op === 'choices' && { models: this.models }), commands: [...commands, ...items] })
+        }
         case 'stats': return Response.json(await this.stats())
         case 'fork-points': return Response.json({ messages: points(this.history) })
         case 'follow-ups': return Response.json({ items: this.suspended ? [] : continuous(saved.schedules) })
@@ -550,6 +593,7 @@ export class RuntimeDO extends DurableObject<Env> {
   }
   async purge(): Promise<void> {
     await this.serialized(async () => {
+      await this.background.suspend()
       if (this.open) {
         const saved = await this.saved()
         if (saved.terminal) {await this.relay.stop(saved.terminal.jobId)}

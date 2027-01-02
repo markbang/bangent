@@ -1,6 +1,8 @@
 # 在自己的 Cloudflare 账号部署 Bangent
 
 [English](cloudflare.md) · [架构](architecture.zh-CN.md) · [Pi 运行时](runtime.zh-CN.md) · [节点安装](node.zh-CN.md)
+**[Home、全局技能和 Pi 扩展](pi-resources.zh-CN.md)**：在「设置 → Pi 扩展」选择作用范围，启用云端适配器。
+
 
 每个实例只有一位使用者。Cloudflare 保存对话和项目，并接入你的设备。不需要官方账号、公共中继、常开主机或入站端口。没有在线设备也能聊天、搜索和编辑云端文件。**执行命令**需要一台在线的已配对设备。在本机授权后可直接使用主机，也可选用 Docker 隔离。原有 Compose 可以独立保留，无需就地升级。
 

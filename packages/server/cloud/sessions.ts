@@ -121,11 +121,14 @@ export function sessionRoutes(app: Hono<AuthEnv>, env: Env, index: Index, schedu
     }
     return c.json({ session: summary(index.chat(row.id)) })
   })
-  app.delete('/api/sessions/:id', (c) => {
+  app.delete('/api/sessions/:id', async (c) => {
     const row = index.chat(c.req.param('id'))
     if (row.running || row.waiting) {
       throw busy()
     }
+    await runtime(row.id).stopBackground()
+    const latest = index.chat(row.id)
+    if (latest.running || latest.waiting) {throw busy()}
     sql.exec('UPDATE chats SET deleted=?,shared=0 WHERE id=?', Date.now(), row.id)
     sql.exec('DELETE FROM memories WHERE source=?', row.id)
     index.changed(row.id)

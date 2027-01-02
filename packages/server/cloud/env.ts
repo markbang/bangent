@@ -11,6 +11,7 @@ export type Runtime = {
   backup(): Promise<JsonObject>
   restore(data: unknown): Promise<void>
   refresh(): Promise<void>
+  stopBackground(): Promise<void>
   purge(): Promise<void>
 }
 

@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import { compatible, id, parseProfile, Registry } from './registry'
 import type { Device, RecordOfJob } from './registry'
 import { decode, encode, storageId, validCommandEnvironment } from './wire'
-import type { Call, Entry, Job, MachineMessage, RelayMessage, RunInput, Volume } from './wire'
+import type { Call, Entry, Job, MachineMessage, RelayMessage, RunInput, Volume, PiMount } from './wire'
 
 interface Workspace {
   checkout(jobId: string): Promise<{ version: number; files: Array<Entry> }>
@@ -14,7 +14,7 @@ interface Workspace {
 }
 interface Env {
   WORKSPACES: { getByName(project: string): Workspace }
-  COMPUTER?: { getByName(name: string): { commandEnvironment(): Promise<Record<string, string>> } }
+  COMPUTER?: { getByName(name: string): { commandEnvironment(): Promise<Record<string, string>>; piMount(): Promise<PiMount | undefined> } }
 }
 type Connection = { nodeId: string; nonce: string; ready: boolean }
 type PendingVolume = { id: string; resolve: (data: Uint8Array) => void; reject: (error: Error) => void }
@@ -181,10 +181,15 @@ export class RelayDO extends DurableObject<Env> {
     }
     const prior = receipt()
     if (prior) { return prior }
+    let piHome: PiMount | undefined
     let environment: Record<string, string> | undefined
     if (this.env.COMPUTER !== undefined) {
       let saved: unknown
-      try { saved = await this.env.COMPUTER.getByName('owner').commandEnvironment() } catch { /* never forward RPC details */ }
+      const computer = this.env.COMPUTER.getByName('owner')
+      try {
+        piHome = await computer.piMount()
+        saved = await computer.commandEnvironment()
+      } catch { /* never forward RPC details */ }
       // Another start may have reserved this ID during the RPC.
       const concurrent = receipt()
       if (concurrent) { return concurrent }
@@ -193,7 +198,7 @@ export class RelayDO extends DurableObject<Env> {
     }
     const defaults = this.#db.selection(project)
     if (defaults.storage.length && nodeId && nodeId !== defaults.nodeId) { throw new Error('Storage belongs to another node') }
-    const selection = { ...defaults, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu, environment: !!environment }
+    const selection = { ...defaults, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu, environment: !!environment, piHome: !!piHome }
     const device = this.#db.devices().find((item) => compatible(item, selection) && !this.#busy(item.id) && this.#online(item))
     if (!device) { throw new Error('No compatible idle node online. Check node selection, storage and node version.') }
     const now = Date.now()
@@ -214,7 +219,7 @@ export class RelayDO extends DurableObject<Env> {
       job.state = 'running'
       this.#db.update(record)
       // Persist the assignment before the only launch. A later connection may resume, never launch.
-      send(ws, { type: 'launch', jobId, project, files, command, gpu: selection.gpu, storage: selection.storage, environment })
+      send(ws, { type: 'launch', jobId, project, files, command, gpu: selection.gpu, storage: selection.storage, environment, piHome })
     } catch {
       await this.#interrupt(record, 'Workspace busy or unavailable, or node disconnected during checkout')
     }

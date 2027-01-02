@@ -27,7 +27,7 @@ export class ComputerDO extends DurableObject implements Computer {
     const settings = await this.ctx.storage.get<Snapshot>('settings')
     const first = settings?.providers[0]
     const model = first ? { provider: first.id, id: first.models[0] } : { provider: 'fake', id: 'fake' }
-    return { session: { id, cwd: '/projects/demo', project: 'demo', title: 'Test' }, model, thinking: settings?.thinking, providerRevision: settings?.revision, memory: 'remember this', capture: `test-context-${id}`, brief: { revision: '1', body: 'project brief' } }
+    return { pi: id.startsWith('adapt') ? { home: 'home', trusted: true, mount: false } : undefined, session: { id, cwd: '/projects/demo', project: 'demo', title: 'Test' }, model, thinking: settings?.thinking, providerRevision: settings?.revision, memory: 'remember this', capture: `test-context-${id}`, brief: { revision: '1', body: 'project brief' } }
   }
   async digest(id: string, since: number) {
     const at = await this.ctx.storage.get<number>('reply-at') ?? Date.now() - 1000
@@ -49,6 +49,14 @@ export class ComputerDO extends DurableObject implements Computer {
   async attachment(id: string, sessionId: string) {
     if (id !== sessionId) {throw new Error('not found')}
     return { filename: 'a.txt', mediaType: 'text/plain', data: new TextEncoder().encode('attachment content') }
+  }
+  piFiles(global: boolean) {
+    const files = global ? [
+      { path: '.pi/agent/settings.json', hash: '', text: JSON.stringify({ packages: ['npm:pi-web-access', 'npm:pi-background-tasks', 'npm:billion-context'] }) },
+      { path: '.pi/agent/AGENTS.md', hash: '', text: 'GLOBAL-resource-fixture' },
+      { path: '.pi/agent/skills/example/SKILL.md', hash: '', text: '---\nname: example\ndescription: A skill description\n---\nHIDDEN-skill-body' },
+    ] : [{ path: 'AGENTS.md', hash: '', text: 'LOCAL-resource-fixture' }]
+    return { files, extensions: [], skipped: [] }
   }
   async read(path: string) {return await this.ctx.storage.get<Uint8Array>(`file:${path}`) ?? new Uint8Array()}
   async write(path: string, data: Uint8Array, _id: string, expectedHash?: string) {

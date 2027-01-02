@@ -143,5 +143,5 @@ export function profile(config: Config, executor: ExecutorMode = 'docker'): Prof
   const storage = config.storage.map((s): Storage => s.kind === 'volume'
     ? { id: s.id, kind: 'volume', quotaBytes: s.quotaBytes, readOnly: false }
     : { id: s.id, kind: 'directory', readOnly: true })
-  return { name: config.name, platform: process.platform, arch: process.arch, executor, environment: true, gpu: !!config.gpu, storage }
+  return { name: config.name, platform: process.platform, arch: process.arch, executor, environment: true, piHome: true, gpu: !!config.gpu, storage }
 }

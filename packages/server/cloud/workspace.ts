@@ -1,3 +1,4 @@
+import type { PiFiles } from '@bangent/protocol'
 import { Workspace } from '@cloudflare/computer'
 import { DurableObject } from 'cloudflare:workers'
 import type { DirectoryEntry } from '@bangent/protocol'
@@ -196,6 +197,51 @@ export class WorkspaceDO extends DurableObject<Env> {
     } finally {
       this.abort(job)
     }
+  }
+  /** A bounded, consistent snapshot. Do not scan/read ordinary files, credentials, or extension code. */
+  async piFiles(global: boolean, trusted: boolean): Promise<PiFiles> {
+    const version = this.head().version
+    const base = global ? '.pi/agent/' : '.pi/'
+    const snapshot: PiFiles = { files: [], skipped: [], extensions: [] }
+    let remaining = 512 * 1024
+    const context = /^(?:AGENTS(?:\.override)?|CLAUDE)\.(?:md|MD)$/
+    const rows = this.sql.exec<FileRow>(`SELECT * FROM manifest WHERE path GLOB '.pi/*' OR path GLOB '.agents/skills/*'
+      OR path GLOB 'AGENTS.*' OR path GLOB 'CLAUDE.*' ORDER BY length(path),path`).toArray()
+    for (const row of rows) {
+      const { path, size, hash } = row
+      const relative = path.startsWith(base) ? path.slice(base.length) : ''
+      if (!global && !trusted && !context.test(path)) {continue}
+      if (relative.startsWith('extensions/')) {
+        if (snapshot.extensions.length < 64) {snapshot.extensions.push(path)}
+        continue
+      }
+      if (!(context.test(global ? relative : path) || /^(?:settings\.json|(?:APPEND_)?SYSTEM\.md|prompts\/[^/]+\.md|skills\/(?:[^/]+\.md|.+\/SKILL\.md))$/.test(relative)
+        || /^\.agents\/skills\/(?:[^/]+\.md|.+\/SKILL\.md)$/.test(path) || global && relative === 'web-search.json')) {continue}
+      try {
+        if (size > Math.min(remaining, 64 * 1024) || snapshot.files.length >= 128) {throw new Error('Limit')}
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(await this.bytes(row))
+        remaining -= size
+        snapshot.files.push({ path, hash, text })
+      } catch {
+        if (snapshot.skipped.length < 64) {snapshot.skipped.push(path)}
+      }
+    }
+    if (this.head().version !== version) {throw new Error('Resources changed')}
+    return snapshot
+  }
+  /** Optional command-side mirror. Only public Pi resource roots, never settings, sessions or auth files. */
+  async piMount() {
+    const version = this.head().version
+    const files = []
+    let budget = 1024 * 1024
+    for (const row of this.rows()) {
+      if (!/^(?:\.pi\/agent\/(?:(?:skills|prompts)\/|(?:AGENTS|SYSTEM|APPEND_SYSTEM)\.md$)|\.agents\/skills\/)/.test(row.path)) {continue}
+      budget -= row.size + row.path.length
+      if (budget < 0 || files.length >= 256) {throw new Error('Pi Home exceeds command mount limits')}
+      files.push({ path: row.path, data: (await this.bytes(row)).toBase64(), executable: !!row.executable })
+    }
+    if (this.head().version !== version) {throw new Error('Home changed')}
+    return files
   }
   manifest() {
     return {

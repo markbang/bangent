@@ -14,6 +14,7 @@ import { isLocalePreference, useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { useTheme } from '../theme/use-theme'
 import { forget, remember } from '../request-cache'
+import { PiSettings } from './pi-settings'
 import { ComputerSettings } from './computer-settings'
 import { EnvironmentSettings } from './environment-settings'
 import { ModelSettings } from './model-settings'
@@ -289,6 +290,9 @@ export function SettingsPage() {
 
       {settings?.computer && (
         <>
+          <Section id="settings-extensions" title={t('settings.extensions')} hint={t('pi.hint')}>
+            <PiSettings />
+          </Section>
           <Section id="settings-environment" title={t('environment.title')} hint={t('environment.hint')}>
             <EnvironmentSettings variables={settings.environment ?? []} onChange={settingsChanged} />
           </Section>

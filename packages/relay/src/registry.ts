@@ -16,9 +16,9 @@ export function id(value: string): boolean {
 }
 
 export function parseProfile(input: Profile): Profile {
-  const { name, platform, arch, executor = 'docker', environment = false, gpu, storage } = input
+  const { name, platform, arch, executor = 'docker', environment = false, piHome = false, gpu, storage } = input
   if (!id(name) || !id(platform) || !id(arch) || (executor !== 'host' && executor !== 'docker') || typeof gpu !== 'boolean'
-    || typeof environment !== 'boolean' || !Array.isArray(storage) || storage.length > 16 || new Set(storage.map((store) => store.id)).size !== storage.length) {
+    || typeof piHome !== 'boolean' || typeof environment !== 'boolean' || !Array.isArray(storage) || storage.length > 16 || new Set(storage.map((store) => store.id)).size !== storage.length) {
     throw new Error('Invalid node profile')
   }
   const stores = storage.map((store): Storage => {
@@ -31,12 +31,13 @@ export function parseProfile(input: Profile): Profile {
     }
     throw new Error('Invalid storage')
   })
-  return { name, platform, arch, executor, environment, gpu, storage: stores }
+  return { name, platform, arch, executor, environment, piHome, gpu, storage: stores }
 }
 
-export function compatible(device: Device, selection: Selection & { environment?: boolean }): boolean {
+export function compatible(device: Device, selection: Selection & { environment?: boolean; piHome?: boolean }): boolean {
   const profile = device.profile
   return !!profile && (!selection.nodeId || device.id === selection.nodeId) && (!selection.gpu || profile.gpu)
+    && (!selection.piHome || profile.piHome === true)
     && (!selection.environment || profile.environment === true)
     && selection.storage.every((key) => profile.storage.some((s) => s.id === key))
 }

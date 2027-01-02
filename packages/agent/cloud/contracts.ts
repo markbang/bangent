@@ -1,3 +1,4 @@
+import type { PiScope, PiFiles } from '@bangent/protocol'
 import type { ChangeProjectDefault, ProjectDefault, DirectoryEntry, ModelRef, ModelTunings, ProviderConfig, SessionResult, SessionSummary, TokenTotals } from '@bangent/protocol'
 
 export type Settings = {
@@ -12,6 +13,7 @@ export type CustomProvider = ProviderConfig & {
   headers: Record<string, string>
 }
 export type SessionContext = {
+  pi?: PiScope
   providerRevision?: string
   session: SessionSummary & { cwd: string }
   model: ModelRef
@@ -35,6 +37,7 @@ export type Computer = {
   attachment(id: string, sessionId: string): Promise<{ filename: string; mediaType: string; data: Uint8Array }>
 }
 export type Workspace = {
+  piFiles(global: boolean, trusted: boolean): Promise<PiFiles>
   read(path: string): Promise<Uint8Array>
   write(path: string, data: Uint8Array, sessionId: string, expectedHash?: string): Promise<void>
   list(dir: string): Promise<Array<DirectoryEntry>>
@@ -50,6 +53,10 @@ export type Relay = {
 }
 export type Env = Settings & {
   GITHUB_TOKEN?: string
+  TAVILY_API_KEY?: string
+  BRAVE_SEARCH_API_KEY?: string
+  BANGENT_BROWSER_ACCOUNT?: string
+  BANGENT_BROWSER_TOKEN?: string
   BANGENT_NOTIFY_URL?: string
   COMPUTER: { getByName(name: string): Computer }
   WORKSPACES: { getByName(name: string): Workspace }

@@ -14,6 +14,7 @@ interface Env {
 export class ComputerFixture extends DurableObject<Env> {
   #environment: Record<string, string> | null = {}
   set(environment: Record<string, string> | null) { this.#environment = environment }
+  piMount() { return undefined }
   commandEnvironment() {
     if (this.#environment === null) { throw new Error('Simulated owner storage failure') }
     return this.#environment

@@ -1,11 +1,11 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { validCommandEnvironment } from '../../relay/src/wire'
+import { dirname, join } from 'node:path'
+import { decode, validCommandEnvironment } from '../../relay/src/wire'
 import type { Entry, Launch, Operation } from '../../relay/src/wire'
 import { hash, savePrivate } from './config'
 import type { ExecutorMode } from './config'
 import type { Mount, Storage } from './storage'
-import { checkout, publish } from './workspace'
+import { checkout, publish, parts } from './workspace'
 import type { Exchange } from './workspace'
 
 export const detach = Symbol('detach')
@@ -44,6 +44,7 @@ export class Runner {
     if (prior) {
       await this.executor.discard(prior.name)
       await rm(join(this.home, 'projects', hash(prior.project), 'job.sh'), { force: true })
+      await rm(join(this.home, 'projects', hash(prior.project), 'pi-home'), { recursive: true, force: true })
       await rm(this.#journal, { force: true })
     }
   }
@@ -66,6 +67,20 @@ export class Runner {
         reason = 'files'
         await mkdir(join(root, 'cache'), { recursive: true })
         await checkout(root, task.files, exchange)
+        // Never overlay the device user's home. This disposable input is outside the published checkout.
+        const piHome = join(root, 'pi-home')
+        await rm(piHome, { recursive: true, force: true })
+        await mkdir(piHome, { mode: 0o700 })
+        let remaining = 1024 * 1024
+        if ((fresh.piHome?.length ?? 0) > 256) { throw new Error('Too many Home files') }
+        for (const item of fresh.piHome ?? []) {
+          const file = join(piHome, ...parts(item.path))
+          const bytes = decode(item.data)
+          remaining -= bytes.length + item.path.length
+          if (remaining < 0) { throw new Error('Home too large') }
+          await mkdir(dirname(file), { recursive: true })
+          await writeFile(file, bytes, { flag: 'wx', mode: item.executable ? 0o500 : 0o400 })
+        }
         reason = 'storage'
         const mounts = await this.storage.mounts(task.project, task.storage, root)
         reason = 'sandbox'

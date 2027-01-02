@@ -212,6 +212,50 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
     assert.equal(device.environment, true)
     return device.id
   }
+  const piPath = '/api/settings/pi-resources'
+  const global = await json(piPath)
+  const home = `/api/projects/${global.home}`
+  const seed = (root, path, text) => json(`${root}/file?path=${path}&hash=`, 'PUT', new TextEncoder().encode(text))
+  await seed(home, '.pi/agent/skills/style/SKILL.md', '---\nname: style\ndescription: Global style\n---\nGlobal skill text')
+  await seed(home, '.pi/agent/prompts/review.md', 'Review $1 / ${@:2} / ${3:-last}')
+  await seed(home, '.pi/agent/settings.json', '{"theme":"dark"}')
+  await seed(home, '.pi/agent/extensions/unknown.ts', 'throw new Error("not executable")')
+  await seed(home, '.pi/agent/auth.json', 'not for the device')
+  const prefs = await json(piPath)
+  assert.deepEqual(prefs.detected, ['.pi/agent/extensions/unknown.ts'])
+  const update = { adapter: 'billion-context', hash: prefs.hash, enabled: true, revision: prefs.revision }
+  assert.equal((await send(piPath, 'PUT', { ...update, adapter: 'other' })).status, 400)
+  const active = await json(piPath, 'PUT', update)
+  assert.equal(active.switches['billion-context'], true)
+  assert.equal((await send(piPath, 'PUT', update)).status, 409)
+  assert.equal((await (await send(`${home}/file?path=.pi/agent/settings.json`)).json()).theme, 'dark')
+  const projectId = (await json('/api/projects', 'POST', { name: 'Scoped' })).project.id
+  const scoped = `/api/sessions/${(await json('/api/sessions', 'POST', { project: projectId })).session.id}`
+  await seed(`/api/projects/${projectId}`, '.agents/skills/style/SKILL.md', '---\nname: style\ndescription: Project style\n---\nLocal skill text')
+  await seed(`/api/projects/${projectId}`, '.pi/extensions/pi-web-access/index.ts', 'throw new Error("not executed")')
+  const style = async () => (await json(`${scoped}/choices`)).commands.filter(item => item.name === 'skill:style').map(item => item.description)
+  assert.deepEqual(await style(), ['Global style'])
+  const trust = await json(piPath, 'PUT', { project: projectId, trusted: true, revision: active.revision })
+  assert.deepEqual(await style(), ['Project style'])
+  assert.equal(trust.inherited['billion-context'], true)
+  assert.equal(trust.switches['pi-web-access'], true)
+  const local = await json(piPath, 'PUT', { ...update, project: projectId, enabled: false, hash: trust.hash, revision: trust.revision })
+  assert.equal(local.switches['billion-context'], false)
+  assert.equal((await json(piPath)).switches['billion-context'], true)
+  async function prompt(text) {
+    await json(`${scoped}/prompt`, 'POST', { text })
+    await until(async () => !(await json(scoped)).view.running)
+    const { messages } = (await json(scoped)).view
+    return messages.at(-1).content[0].text
+  }
+  assert.equal(await prompt('/review "a b" c'), 'Fake: Review a b / c / last')
+  assert.match(await prompt('/skill:style test'), /Local skill text/)
+  assert.ok(!(await prompt('tool:acp_status {}')).includes('"turns"'))
+  const inherited = await json(piPath, 'PUT', { ...update, project: projectId, enabled: null, hash: local.hash, revision: local.revision })
+  assert.match(await prompt('tool:acp_status {}'), /"turns"/)
+  assert.match(await prompt('tool:read {"path":"~/.pi/agent/skills/style/SKILL.md"}'), /Global skill text/)
+  assert.ok(!(await prompt('tool:read {"path":"~/.pi/agent/auth.json"}')).includes('not for the device'))
+  await json(piPath, 'PUT', { mount: true, revision: inherited.revision })
   const envPath = '/api/settings/environment'
   const variable = { name: 'GH_TOKEN', value: crypto.randomUUID() }
   const configured = await json(envPath, 'PUT', variable)
@@ -219,7 +263,7 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
   assert.deepEqual(Object.keys(handle).sort(), ['name', 'revision'])
   assert.ok(!JSON.stringify(configured).includes(variable.value))
   async function run(requestId, expected) {
-    const command = 'set -e; test "${#GH_TOKEN}" = 36; printf "%s\\n" "$GH_TOKEN"; cat notes/intro.md >> result.txt; echo done'
+    const command = 'set -e; test -f "$BANGENT_HOME/.pi/agent/skills/style/SKILL.md"; test ! -e "$BANGENT_HOME/.pi/agent/auth.json"; test ! -e "$BANGENT_HOME/.pi/agent/settings.json"; test "${#GH_TOKEN}" = 36; printf "%s\\n" "$GH_TOKEN"; cat notes/intro.md >> result.txt; echo done'
     const count = (await json(chat)).view.messages.length
     const response = await send(`${chat}/bash`, 'POST', { requestId, command })
     assert.equal(response.status, 202)

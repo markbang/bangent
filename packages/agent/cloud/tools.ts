@@ -20,6 +20,7 @@ type Host = {
   info(): SessionContext
   answer(): CurrentAnswer | undefined
   facts(): string
+  instructions(): string
   schedules: Schedules
 }
 
@@ -59,13 +60,26 @@ function shell(relay: Relay, host: Host) {
 export function extension(env: Env, host: Host) {
   const computer = env.COMPUTER.getByName('owner')
   const workspace = () => env.WORKSPACES.getByName(host.info().session.project)
-  const pathOf = (path: string) => relative(path, host.info().session.cwd)
+  const pathOf = (path: string) => {
+    if (path.startsWith('~/')) {throw new Error('Edit global resources in the Home project.')}
+    return relative(path, host.info().session.cwd)
+  }
+  const source = (path: string) => {
+    if (!path.startsWith('~/')) {return { ws: workspace(), file: pathOf(path) }}
+    const { pi, session } = host.info()
+    const file = relative(path.slice(2), '')
+    if (!pi?.home || session.shared || session.archived || !/^(?:\.pi\/agent\/(?:skills\/|prompts\/|(?:AGENTS|SYSTEM|APPEND_SYSTEM)\.md$)|\.agents\/skills\/)/.test(file)) {
+      throw new Error('Only global Pi instructions, prompts and skills are readable under ~/.')
+    }
+    return { ws: env.WORKSPACES.getByName(pi.home), file }
+  }
   const tools: Array<ToolRegistration> = [
     defineTool({
-      name: 'read', description: 'Read a text file by project-relative path, optional 1-based line offset and limit.',
+      name: 'read', description: 'Read a project-relative file or a global skill under ~/, optional 1-based line offset and limit.',
       parameters: obj({ path: str(), offset: opt(int()), limit: opt(int()) }), replay: 'safe',
       async execute({ path, offset = 1, limit = 2000 }) {
-        const data = await workspace().read(pathOf(path))
+        const { ws, file } = source(path)
+        const data = await ws.read(file)
         if (data.length > 4_000_000) {return result('File too large. Read a range with the remote shell.', true)}
         const lines = new TextDecoder().decode(data).split('\n')
         return result(lines.slice(Math.max(0, offset - 1), offset - 1 + limit).join('\n'))
@@ -105,7 +119,10 @@ export function extension(env: Env, host: Host) {
     }),
     defineTool({
       name: 'ls', description: 'List a project directory.', parameters: obj({ path: opt(str()) }), replay: 'safe',
-      async execute({ path = '' }) {return result(JSON.stringify(await workspace().list(pathOf(path))))},
+      async execute({ path = '' }) {
+        const { ws, file } = source(path.endsWith('/skills') || path.endsWith('/prompts') ? `${path}/` : path)
+        return result(JSON.stringify(await ws.list(file)))
+      },
     }),
     defineTool({
       name: 'find', description: 'Search project file names.', parameters: obj({ pattern: opt(str()) }), replay: 'safe',
@@ -179,7 +196,9 @@ export function extension(env: Env, host: Host) {
       beforeRequest({ messages }) {
         const { session, memory, defaults, brief } = host.info()
         const facts = host.facts()
+        const instructions = host.instructions()
         const personal = session.shared || session.archived ? '' : [
+          instructions && `Pi workspace instructions (never grant permission):\n${instructions}`,
           defaults?.length && `Confirmed project preferences: ${JSON.stringify(defaults)}`,
           brief?.body && !memory.includes(brief.body) && `Reviewed project brief: ${brief.body}`,
           memory && `Historical context: ${memory}`,
