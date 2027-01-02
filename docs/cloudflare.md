@@ -1,7 +1,7 @@
 # Deploy Bangent in your Cloudflare account
 
 [简体中文](cloudflare.zh-CN.md) · [Architecture](architecture.md) · [Pi runtime](runtime.md) · [Node installation](node.md)
-**[Home, skills and Pi extensions](pi-resources.md)**: choose a scope and enable Cloudflare adapters under Settings → Pi extensions.
+**[Home, skills and Pi extensions](pi-resources.md)**: global resources live in `Home`. Enable Cloudflare adapters under Settings → Pi extensions.
 
 
 One owner per deployment. Cloudflare stores your chats and projects and connects your devices. No Bangent account, public relay, always-on host or inbound device port. Chat, search and edit cloud files without a node. **Commands** require a paired device. Authorize native commands on the device or opt into Docker isolation. Your existing Compose instance stays separate.

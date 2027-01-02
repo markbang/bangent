@@ -460,7 +460,7 @@ private fun ScopeRow(state: SessionsUiState, actions: SessionsActions, onNewProj
             Hairline(Modifier.padding(vertical = 4.dp))
             MenuItem(stringResource(R.string.new_project), onClick = { open = false; onNewProject() })
             val scoped = state.projects.firstOrNull { it.id == state.project }
-            if (scoped != null && scoped.id != "." && scoped.id != "platform") {
+            if (scoped != null && !scoped.isHome && scoped.id != "." && scoped.id != "platform") {
                 MenuItem(stringResource(R.string.delete_project), danger = true, onClick = { open = false; onDeleteProject(scoped) })
             }
             MenuItem(

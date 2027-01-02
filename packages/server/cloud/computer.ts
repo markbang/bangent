@@ -118,10 +118,9 @@ export class Computer extends DurableObject<Env> {
 
   async piMount() {
     const { home, mount } = scope(this.index)
-    if (!home || !mount) {return}
+    if (!mount) {return}
     const files = await this.env.WORKSPACES.getByName(home).piMount()
-    const active = scope(this.index)
-    if (active.mount && active.home === home) {return files}
+    if (scope(this.index).mount) {return files}
   }
   commandEnvironment() {
     return this.settings.environment.snapshot()
@@ -216,7 +215,7 @@ export class Computer extends DurableObject<Env> {
   private async removeProject(id: string) {
     const status = await this.env.WORKSPACES.getByName(id).status()
     if (
-      this.index.projects().length <= 1 ||
+      id === this.index.homeId ||
       status.busy ||
       this.sql.exec('SELECT 1 FROM chats WHERE project=? AND (running OR waiting) LIMIT 1', id).toArray().length
     ) {

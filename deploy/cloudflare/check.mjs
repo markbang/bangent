@@ -215,6 +215,13 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
   const piPath = '/api/settings/pi-resources'
   const global = await json(piPath)
   const home = `/api/projects/${global.home}`
+  const reserved = (await json('/api/projects')).projects.filter(p => p.isHome)
+  assert.deepEqual(reserved, [{ id: global.home, name: 'Home', path: '/projects/Home', isHome: true }])
+  assert.equal((await send(home, 'DELETE')).status, 400)
+  for (const value of [project.id, null]) {
+    assert.equal((await send(piPath, 'PUT', { revision: global.revision, home: value })).status, 400)
+  }
+  assert.equal((await json(piPath)).home, global.home)
   const seed = (root, path, text) => json(`${root}/file?path=${path}&hash=`, 'PUT', new TextEncoder().encode(text))
   await seed(home, '.pi/agent/skills/style/SKILL.md', '---\nname: style\ndescription: Global style\n---\nGlobal skill text')
   await seed(home, '.pi/agent/prompts/review.md', 'Review $1 / ${@:2} / ${3:-last}')

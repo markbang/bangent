@@ -62,7 +62,7 @@ export async function resources(env: Env, info: SessionContext) {
     }
   }
   if (pi && !session.shared && !session.archived) {
-    if (pi.home) {await add(pi.home, true)}
+    await add(pi.home, true)
     await add(session.project, false)
   }
   const skills = [...commands.values()].flatMap(({ name, description, path, source, manual }) =>

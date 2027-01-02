@@ -650,7 +650,7 @@ export function ConversationList({
             }}
           />
         </Popover>
-        {scopeProject && scopeProject.id !== '.' && scopeProject.id !== 'platform' ? (
+        {scopeProject && !scopeProject.isHome && scopeProject.id !== '.' && scopeProject.id !== 'platform' ? (
           <Menu
             align="end"
             triggerTestId="project-actions"

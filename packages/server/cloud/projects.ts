@@ -10,12 +10,14 @@ import { destination, s3Configured } from './storage'
 import { maxFileSize, validPath } from './workspace'
 
 export function projectRoutes(app: Hono<AuthEnv>, env: Env, index: Index, remove: (project: string) => Promise<void>) {
-  app.get(paths.projects, (c) => c.json({ root: '/projects', projects: index.projects() }))
+  app.get(paths.projects, (c) => c.json({
+    root: '/projects', projects: index.projects().map(project => project.id === index.homeId ? { ...project, isHome: true } : project),
+  }))
   app.post(paths.projects, async (c) => c.json({ project: index.createProject((await readJson(c, 'Project name')).name) }, 201))
   app.delete('/api/projects/:project', async (c) => {
     const project = index.project(c.req.param('project'))
-    if (index.projects().length === 1) {
-      throw invalid('Keep at least one project.')
+    if (project.id === index.homeId) {
+      throw invalid('Home stores global Pi resources and cannot be deleted.')
     }
     await remove(project.id)
     return c.body(null, 204)

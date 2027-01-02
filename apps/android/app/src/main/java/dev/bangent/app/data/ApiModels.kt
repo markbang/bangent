@@ -22,7 +22,7 @@ data class UserEnvelope(val user: UserDto = UserDto())
 data class LoginBody(val email: String, val password: String)
 
 @Serializable
-data class ProjectDto(val id: String = "", val name: String = "", val path: String = "")
+data class ProjectDto(val id: String = "", val name: String = "", val path: String = "", val isHome: Boolean = false)
 
 @Serializable
 data class ProjectsDto(val root: String = "", val projects: List<ProjectDto> = emptyList())
