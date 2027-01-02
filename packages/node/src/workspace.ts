@@ -1,8 +1,8 @@
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { chunkSize, decode, encode } from '../../relay/src/wire'
-import type { Entry, Operation } from '../../relay/src/wire'
+import { batchBytes, batchFiles, chunkSize, decode, encode } from '../../relay/src/wire'
+import type { Entry, Operation, Upload } from '../../relay/src/wire'
 import { hash } from './config'
 
 export type Exchange = (request: Operation) => Promise<string | undefined>
@@ -33,6 +33,23 @@ export async function* filesIn(root: string, skipCaches = false, prefix = ''): A
   }
 }
 
+async function* batches<T extends { path: string; size: number }>(files: AsyncIterable<T>, enabled: boolean) {
+  let pending: Array<T> = []
+  let remaining = batchBytes
+  for await (const file of files) {
+    const cost = file.size + 3 * file.path.length
+    if (!enabled || cost > batchBytes) { yield [file]; continue }
+    if (pending.length === batchFiles || remaining < cost) {
+      yield pending
+      pending = []
+      remaining = batchBytes
+    }
+    pending.push(file)
+    remaining -= cost
+  }
+  if (pending.length) { yield pending }
+}
+
 async function download(file: Entry, exchange: Exchange): Promise<Uint8Array> {
   const data = new Uint8Array(file.size)
   let offset = 0
@@ -42,8 +59,35 @@ async function download(file: Entry, exchange: Exchange): Promise<Uint8Array> {
     data.set(chunk, offset)
     offset += chunk.byteLength
   }
-  if (hash(data) !== file.hash) { throw new Error('Download checksum mismatch') }
   return data
+}
+
+async function* missing(blobs: string, files: Array<Entry>) {
+  const seen = new Set<string>()
+  for (const file of files) {
+    if (parts(file.path).some(name => local.has(name)) || !Number.isSafeInteger(file.size) || file.size < 0
+      || file.size > maxBytes || !/^[a-f0-9]{64}$/.test(file.hash)) { throw new Error('Unsupported cloud file') }
+    if (seen.has(file.hash)) { continue }
+    seen.add(file.hash)
+    const blob = join(blobs, file.hash)
+    if (!await Bun.file(blob).exists() || hash(await readFile(blob)) !== file.hash) { yield file }
+  }
+}
+
+async function fetchBlobs(blobs: string, files: Array<Entry>, exchange: Exchange) {
+  let chunks: Array<unknown> = [null]
+  if (files.length > 1) {
+    const reply: unknown = JSON.parse(await exchange({ type: 'readBatch', paths: files.map(file => file.path) }) ?? '')
+    if (!Array.isArray(reply) || reply.length !== files.length) { throw new Error('Incomplete batch') }
+    chunks = reply
+  }
+  for (const [i, file] of files.entries()) {
+    const chunk = chunks[i]
+    if (chunk !== null && typeof chunk !== 'string') { throw new Error('Invalid batch response') }
+    const data = chunk === null ? await download(file, exchange) : decode(chunk)
+    if (data.length !== file.size || hash(data) !== file.hash) { throw new Error('Download checksum mismatch') }
+    await writeFile(join(blobs, file.hash), data)
+  }
 }
 
 // Move only opaque dependency directories, never follow their links or recreate deleted cloud parents.
@@ -59,7 +103,7 @@ async function reuseDependencies(previous: string, incoming: string): Promise<vo
 }
 
 // Blobs are never mounted or hardlinked. Materializing from a fresh manifest also handles file ↔ directory renames.
-export async function checkout(root: string, files: Array<Entry>, exchange: Exchange): Promise<void> {
+export async function checkout(root: string, files: Array<Entry>, exchange: Exchange, batch = false): Promise<void> {
   const blobs = join(root, 'blobs')
   const work = join(root, 'incoming')
   const previous = join(root, 'workspace')
@@ -67,18 +111,15 @@ export async function checkout(root: string, files: Array<Entry>, exchange: Exch
   await mkdir(previous, { recursive: true })
   await rm(work, { recursive: true, force: true })
   await mkdir(work)
+  for await (const group of batches(missing(blobs, files), batch)) {
+    await fetchBlobs(blobs, group, exchange)
+  }
   const created = new Set<string>()
   for (const file of files) {
-    const names = parts(file.path)
-    if (names.some((name) => local.has(name)) || !Number.isSafeInteger(file.size) || file.size < 0
-      || file.size > maxBytes || !/^[a-f0-9]{64}$/.test(file.hash)) { throw new Error('Unsupported cloud file') }
-    const target = join(work, ...names)
+    const target = join(work, file.path)
     if (created.has(target)) { throw new Error('Duplicate path') }
     created.add(target)
     const blob = join(blobs, file.hash)
-    if (!await Bun.file(blob).exists() || hash(await readFile(blob)) !== file.hash) {
-      await writeFile(blob, await download(file, exchange))
-    }
     if (Bun.file(blob).size !== file.size) { throw new Error('Wrong size') }
     await mkdir(dirname(target), { recursive: true })
     await copyFile(blob, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
@@ -89,27 +130,36 @@ export async function checkout(root: string, files: Array<Entry>, exchange: Exch
   await rename(work, previous)
 }
 
-export async function publish(root: string, files: Array<Entry>, exchange: Exchange): Promise<{ changes: Array<Entry>; removed: Array<string> }> {
+export async function publish(root: string, files: Array<Entry>, exchange: Exchange, batch = false): Promise<{ changes: Array<Entry>; removed: Array<string> }> {
   const before = new Map(files.map((file) => [file.path, file]))
   const changes: Array<Entry> = []
   const work = join(root, 'workspace')
   const blobs = join(root, 'blobs')
   const keep = new Set<string>()
-  for await (const { path, size, mode } of filesIn(work, true)) {
-    if (size > maxBytes) { throw new Error('File exceeds 16 MiB') }
-    const old = before.get(path)
-    const data = await readFile(join(work, path))
-    const entry = { path, size, executable: !!(mode & 0o111), hash: hash(data) }
-    before.delete(path)
-    keep.add(entry.hash)
-    if (old && old.hash === entry.hash && !!old.executable === entry.executable) { continue }
-    changes.push(entry)
-    for (let offset = 0; offset < size || offset === 0; offset += chunkSize) {
-      await exchange({ type: 'stage', path, offset, data: encode(data.subarray(offset, offset + chunkSize)) })
+  for await (const group of batches(filesIn(work, true), batch)) {
+    const uploads: Array<Upload> = []
+    for (const { path, size, mode } of group) {
+      if (size > maxBytes) { throw new Error('File exceeds 16 MiB') }
+      const old = before.get(path)
+      const data = await readFile(join(work, path))
+      if (size !== data.length) { throw new Error('File changed during sync') }
+      const entry = { path, size, executable: !!(mode & 0o111), hash: hash(data) }
+      before.delete(path)
+      keep.add(entry.hash)
+      if (old && old.hash === entry.hash && !!old.executable === entry.executable) { continue }
+      changes.push(entry)
+      if (group.length > 1) {
+        uploads.push({ path, data: encode(data) })
+      } else {
+        for (let offset = 0; offset < size || offset === 0; offset += chunkSize) {
+          await exchange({ type: 'stage', path, offset, data: encode(data.subarray(offset, offset + chunkSize)) })
+        }
+      }
+      const temp = join(blobs, 'partial')
+      await writeFile(temp, data)
+      await rename(temp, join(blobs, entry.hash))
     }
-    const temp = join(blobs, 'partial')
-    await writeFile(temp, data)
-    await rename(temp, join(blobs, entry.hash))
+    if (uploads.length) { await exchange({ type: 'stageBatch', files: uploads }) }
   }
   for (const name of await readdir(blobs)) {
     if (!keep.has(name)) { await rm(join(blobs, name)) }

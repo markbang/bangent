@@ -3,6 +3,8 @@ import { Workspace } from '@cloudflare/computer'
 import { DurableObject } from 'cloudflare:workers'
 import { isPreviewPath } from '@bangent/protocol'
 import type { DirectoryEntry } from '@bangent/protocol'
+import { batchBytes, batchFiles } from '../../relay/src/wire'
+import type { Upload } from '../../relay/src/wire'
 import { advance, checkout, ManifestCache, same } from './manifest-cache'
 import type { Change, Checkout } from './manifest-cache'
 import { initializeUsage, inline, keys, usage, UsageDelta } from './workspace-usage'
@@ -14,12 +16,36 @@ export const chunkSize = 1024 * 1024
 export const maxFileSize = 16 * chunkSize
 const leaseTime = 5 * 60_000
 const homeBatch = 16
+
+// Keep small project blobs in the manifest transaction. Larger commits spill to
+// the same recoverable orphan queue used for asynchronous object storage.
+class LocalWrites {
+  private remaining = 4 * chunkSize
+  private blobs = new Map<string, Uint8Array>()
+
+  add(hash: string, data: Uint8Array) {
+    if (this.blobs.has(hash)) {return true}
+    if (data.length > this.remaining) {return false}
+    this.remaining -= data.length
+    this.blobs.set(hash, data)
+    return true
+  }
+
+  publish(sql: SqlStorage) {
+    for (const [hash, data] of this.blobs) {
+      sql.exec("DELETE FROM retired WHERE hash=? AND kind='cloud'", hash)
+      sql.exec('INSERT OR IGNORE INTO local_blobs VALUES(?,?)', hash, data)
+    }
+  }
+}
+
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
 type FileRow = { path: string; hash: string; size: number; executable: number }
-type Located = FileRow & { kind: string | null; node: string | null; storage: string | null }
+type Placement = { kind: string | null; node: string | null; storage: string | null }
+type Located = FileRow & Placement
 const located = `SELECT m.path,m.hash,m.size,m.executable,p.kind,p.node,p.storage
   FROM manifest m LEFT JOIN placements p ON p.hash=m.hash`
-const place = (row: Located): Destination => (row.kind ? destination(row.kind, row.node, row.storage) : { kind: 'cloud' })
+const place = (row: Placement): Destination => (row.kind ? destination(row.kind, row.node, row.storage) : { kind: 'cloud' })
 type Head = { version: number; writer: string | null; expires: number }
 
 const localDirectories = new Set(['.git', 'node_modules', '.venv', '__pycache__', '.cache'])
@@ -39,6 +65,14 @@ export async function digest(data: Uint8Array) {
 function record(row: FileRow): Entry {
   const { path, hash, size } = row
   return { path, hash, size, ...(row.executable && { executable: true }) }
+}
+
+function validateBatch(files: unknown): asserts files is Array<Upload> {
+  if (!Array.isArray(files) || !files.length || files.length > batchFiles || !files.every((file: unknown) =>
+    !!file && typeof file === 'object' && 'path' in file && typeof file.path === 'string' && validPath(file.path) &&
+    'data' in file && typeof file.data === 'string')) {
+    throw new Error('Invalid workspace batch')
+  }
 }
 
 function validateAddition(sql: SqlStorage, path: string) {
@@ -72,7 +106,7 @@ export class WorkspaceDO extends DurableObject<Env> {
   private cache = new ManifestCache()
   private home: boolean
   private readonly sql = this.ctx.storage.sql
-  private readonly fs = new Workspace({ storage: this.ctx.storage }).fs
+  private readonly legacy = new Workspace({ storage: this.ctx.storage })
   private readonly prefix = `workspaces/${this.ctx.id.toString()}/`
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -82,6 +116,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS manifest(path TEXT PRIMARY KEY, hash TEXT, size INTEGER, executable INTEGER, revision INTEGER, source TEXT);
       CREATE INDEX IF NOT EXISTS blobs ON manifest(hash);
       CREATE INDEX IF NOT EXISTS recent_edits ON manifest(revision DESC) WHERE source != '';
+      CREATE TABLE IF NOT EXISTS local_blobs(hash TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS staging(path TEXT, start INTEGER, data BLOB, PRIMARY KEY(path,start));
       CREATE TABLE IF NOT EXISTS revisions(version INTEGER PRIMARY KEY, job TEXT UNIQUE, changed INTEGER, removed INTEGER, at INTEGER);
       CREATE TABLE IF NOT EXISTS unused(hash TEXT PRIMARY KEY, size INTEGER, since INTEGER);
@@ -116,13 +151,13 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private async writeCloud(hash: string, data: Uint8Array) {
-    // Never publish a Home change after a failed R2 write. Keep the small local copy for
-    // temporary bucket failures and Workers predating the Home storage policy.
+    // Home is published only after R2 succeeds. Keep small files local too so
+    // loading instructions and skills does not need a bucket GET per file.
     if (this.home || data.length > inline) {
       await this.putObject(hash, data)
     }
     if (data.length <= inline) {
-      await this.fs.writeFile(`/${hash}`, data)
+      this.sql.exec('INSERT OR REPLACE INTO local_blobs VALUES(?,?)', hash, data)
     }
   }
 
@@ -148,7 +183,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     return head.version
   }
 
-  private async store(hash: string, data: Uint8Array) {
+  private async store(hash: string, data: Uint8Array, local: LocalWrites) {
     if (data.length > maxFileSize || (await digest(data)) !== hash) {
       throw new Error('File is too large or digest mismatch')
     }
@@ -156,6 +191,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       return
     }
     const previous = this.location(hash)
+    if (!this.home && data.length <= inline && previous.kind === 'cloud' && local.add(hash, data)) {return}
     if (previous.kind !== 'cloud') {
       this.sql.exec('INSERT OR REPLACE INTO retired VALUES (?,?,?,?,?)', hash, data.length, ...keys(previous))
       this.sql.exec('DELETE FROM placements WHERE hash=?', hash)
@@ -199,7 +235,14 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private async localBytes(hash: string) {
-    return new Response(await this.fs.readFile(`/${hash}`)).bytes()
+    const blob = this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM local_blobs WHERE hash=?', hash).toArray()[0]
+    if (blob) {return new Uint8Array(blob.data)}
+    // The legacy provider resolves one component at a time in a transaction.
+    // Its cold recursive path lookup otherwise scans the whole hash directory.
+    const fs = this.legacy.provider()
+    const bytes = fs.db.transactionSync(() => fs.readFileSync(`/${hash}`))
+    if (typeof bytes === 'string') {throw new Error('Expected file bytes')}
+    return new Uint8Array(bytes)
   }
 
   private external() {
@@ -224,7 +267,8 @@ export class WorkspaceDO extends DurableObject<Env> {
       await this.env.OBJECTS.delete(this.prefix + hash)
     }
     if (size <= inline) {
-      await this.fs.rm(`/${hash}`, { force: true })
+      this.sql.exec('DELETE FROM local_blobs WHERE hash=?', hash)
+      await this.legacy.fs.rm(`/${hash}`, { force: true })
     }
   }
   async relocate(path: string, expectedHash: string, target: Destination) {
@@ -323,12 +367,13 @@ export class WorkspaceDO extends DurableObject<Env> {
     return files
   }
   manifest() {
+    const placements = new Map<string, Destination>()
+    for (const row of this.sql.exec<Placement & { hash: string }>('SELECT * FROM placements')) {
+      placements.set(row.hash, place(row))
+    }
     return {
       version: this.head().version,
-      files: Array.from(this.sql.exec<Located>(`${located} ORDER BY m.path`), (row) => ({
-        ...record(row),
-        location: place(row),
-      })),
+      files: this.full().map(file => ({ ...file, location: placements.get(file.hash) ?? { kind: 'cloud' as const } })),
     }
   }
   async read(path: string) {
@@ -523,6 +568,39 @@ export class WorkspaceDO extends DurableObject<Env> {
     return this.bytes(row, offset)
   }
 
+  async readBatch(jobId: string, paths: Array<string>) {
+    this.assertWriter(jobId)
+    if (!Array.isArray(paths) || !paths.length || paths.length > batchFiles) {throw new Error('Invalid workspace batch')}
+    const files = []
+    let remaining = batchBytes
+    for (const path of paths) {
+      const row = typeof path === 'string' && this.entry(path)
+      if (!row || row.size > remaining) {throw new Error('Missing or oversized batch file')}
+      remaining -= row.size
+      // A batch must not fan out into 128 S3 requests or volume round trips.
+      const location = this.location(row.hash)
+      files.push(location.kind === 'cloud' ? await this.bytes(row, undefined, location) : null)
+    }
+    this.assertWriter(jobId)
+    return files
+  }
+
+  stageBatch(jobId: string, seq: number, files: unknown) {
+    this.assertWriter(jobId)
+    if (!Number.isSafeInteger(seq) || seq <= 0) {throw new Error('Invalid batch sequence')}
+    validateBatch(files)
+    const packed = JSON.stringify(files)
+    if (new TextEncoder().encode(packed).length > chunkSize) {throw new Error('Workspace batch too large')}
+    let remaining = batchBytes
+    for (const { data } of files) {
+      remaining -= Uint8Array.fromBase64(data).length
+      if (remaining < 0) {throw new Error('Workspace batch too large')}
+    }
+    // An empty path cannot name a file. Reuse the lease's staging cleanup and
+    // replace by frame sequence if the Relay lost an acknowledgement.
+    this.sql.exec("INSERT OR REPLACE INTO staging VALUES('',?,?)", seq, packed)
+  }
+
   stage(jobId: string, path: string, offset: number, data: Uint8Array) {
     this.assertWriter(jobId)
     if (
@@ -559,7 +637,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     return bytes
   }
 
-  private publish(job: string, base: number, changed: Array<Entry>, removed: Array<string>, source: string) {
+  private publish(job: string, base: number, changed: Array<Entry>, removed: Array<string>, source: string, local?: LocalWrites) {
     const changes: Array<Change> = []
     const version = this.ctx.storage.transactionSync(() => {
       this.assertWriter(job, base)
@@ -613,6 +691,7 @@ export class WorkspaceDO extends DurableObject<Env> {
           source,
         )
       }
+      local?.publish(this.sql)
       delta.apply(this.sql)
       advance(this.sql, base, changes)
       this.sql.exec('INSERT INTO revisions VALUES(?,?,?,?,?)', next, job, changed.length, removed.length, Date.now())
@@ -633,11 +712,32 @@ export class WorkspaceDO extends DurableObject<Env> {
       return done.version
     }
     this.assertWriter(jobId, version)
-    for (const file of changes) {
-      this.assertWriter(jobId, version)
-      await this.store(file.hash, this.staged(file))
+    const local = new LocalWrites()
+    const remaining = new Map(changes.map(file => [file.path, file]))
+    if (remaining.size !== changes.length) {throw new Error('Duplicate path')}
+    let seq = 0
+    while (true) {
+      const batch = this.sql.exec<{ start: number; data: string }>(
+        "SELECT start,data FROM staging WHERE path='' AND start>? ORDER BY start LIMIT 1", seq,
+      ).toArray()[0]
+      if (!batch) {break}
+      seq = batch.start
+      const files: unknown = JSON.parse(batch.data)
+      validateBatch(files)
+      for (const { path, data } of files) {
+        this.assertWriter(jobId, version)
+        const file = remaining.get(path)
+        const bytes = Uint8Array.fromBase64(data)
+        if (!file || file.size !== bytes.length) {throw new Error('Unexpected or incomplete batch file')}
+        remaining.delete(path)
+        await this.store(file.hash, bytes, local)
+      }
     }
-    return this.publish(jobId, version, changes, removed, jobId.split('/')[0])
+    for (const file of remaining.values()) {
+      this.assertWriter(jobId, version)
+      await this.store(file.hash, this.staged(file), local)
+    }
+    return this.publish(jobId, version, changes, removed, jobId.split('/')[0], local)
   }
 
   async write(path: string, data: Uint8Array, sessionId: string, expectedHash?: string, executable?: boolean) {
@@ -652,13 +752,15 @@ export class WorkspaceDO extends DurableObject<Env> {
     const version = this.acquire(id)
     try {
       const hash = await digest(data)
-      await this.store(hash, data)
+      const local = new LocalWrites()
+      await this.store(hash, data, local)
       this.publish(
         id,
         version,
         [{ path, hash, size: data.length, executable: executable ?? !!current?.executable }],
         [],
         sessionId,
+        local,
       )
     } finally {
       this.abort(id)
@@ -784,6 +886,16 @@ export class WorkspaceDO extends DurableObject<Env> {
       }
       if (!this.sql.exec('SELECT 1 FROM manifest WHERE hash=? LIMIT 1', hash).toArray().length) {
         const place = this.location(hash)
+        if (!this.home && place.kind === 'cloud' && size <= inline) {
+          // Local deletion needs no second queue: keep the unused marker until
+          // both the compact blob and any pre-upgrade copy are gone.
+          await this.ctx.blockConcurrencyWhile(async () => {
+            await this.discard(hash, size, place)
+            this.sql.exec('DELETE FROM placements WHERE hash=?', hash)
+            this.sql.exec('DELETE FROM unused WHERE hash=?', hash)
+          })
+          continue
+        }
         this.sql.exec('INSERT OR REPLACE INTO retired VALUES (?,?,?,?,?)', hash, size, ...keys(place))
         this.sql.exec('DELETE FROM placements WHERE hash=?', hash)
       }

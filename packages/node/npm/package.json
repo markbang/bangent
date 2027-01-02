@@ -1,6 +1,6 @@
 {
   "name": "bangent-node",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Run jobs from your own Bangent Worker on this device, natively or in Docker.",
   "license": "MIT",
   "repository": {

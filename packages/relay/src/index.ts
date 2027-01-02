@@ -2,12 +2,14 @@ import { DurableObject } from 'cloudflare:workers'
 import { compatible, id, parseProfile, pickDevice, Registry } from './registry'
 import type { Device, RecordOfJob } from './registry'
 import { decode, encode, storageId, validCommandEnvironment } from './wire'
-import type { Call, Entry, Job, MachineMessage, Rejection, RelayMessage, RunInput, Volume, PiMount } from './wire'
+import type { Call, Entry, Job, MachineMessage, Rejection, RelayMessage, RunInput, Upload, Volume, PiMount } from './wire'
 
 interface Workspace {
   checkout(jobId: string): Promise<{ version: number; files: Array<Entry> }>
   checkoutDelta(jobId: string, since?: string): Promise<{ version: number; token: string; files: Array<Entry>; removed?: Array<string> }>
   renew(jobId: string): Promise<void>
+  readBatch(jobId: string, paths: Array<string>): Promise<Array<Uint8Array | null>>
+  stageBatch(jobId: string, seq: number, files: Array<Upload>): Promise<void>
   readChunk(jobId: string, path: string, offset: number): Promise<Uint8Array>
   stage(jobId: string, path: string, offset: number, data: Uint8Array): Promise<void>
   commit(jobId: string, version: number, changes: Array<Entry>, removed: Array<string>): Promise<number>
@@ -21,7 +23,7 @@ interface Env {
   WORKSPACES: { getByName(project: string): Workspace }
   COMPUTER?: { getByName(name: string): { commandEnvironment(): Promise<Record<string, string>>; piMount(): Promise<PiMount | undefined> } }
 }
-type Connection = { nodeId: string; nonce: string; ready: boolean; manifest?: boolean; project?: string; token?: string }
+type Connection = { nodeId: string; nonce: string; ready: boolean; manifest?: boolean; batch?: boolean; project?: string; token?: string }
 type PendingVolume = { id: string; resolve: (data: Uint8Array) => void; reject: (error: Error) => void }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -235,7 +237,7 @@ export class RelayDO extends DurableObject<Env> {
       this.#db.update(current)
       // Persist the assignment before the only launch. A later connection may resume, never launch.
       const manifest = delta && { token: delta.token, base, removed: delta.removed }
-      send(ws, { type: 'launch', jobId, project, files, manifest, command, gpu: selection.gpu, storage: selection.storage, environment, piHome })
+      send(ws, { type: 'launch', jobId, project, files, manifest, batch: info.batch, command, gpu: selection.gpu, storage: selection.storage, environment, piHome })
       if (manifest) { ws.serializeAttachment({ ...info, project, token: manifest.token }) }
     } catch {
       await this.#interrupt(record, 'Workspace busy or unavailable, or node disconnected during checkout')
@@ -380,7 +382,7 @@ export class RelayDO extends DurableObject<Env> {
       device.profile = parseProfile(message.profile)
       device.seen = Date.now()
       this.#db.save(device)
-      ws.serializeAttachment({ ...info, ready: true, manifest: message.manifest === true })
+      ws.serializeAttachment({ ...info, ready: true, manifest: message.manifest === true, batch: message.batch === true })
       const active = record?.version === undefined ? null : {
         jobId: record.job.jobId, seq: record.seq, stopping: record.job.state === 'stopping',
       }
@@ -412,8 +414,9 @@ export class RelayDO extends DurableObject<Env> {
       send(ws, { ...reply, error: 'Job ended' })
       return
     }
-    if (seq === record.seq && message.type !== 'read') { send(ws, reply); return }
-    if (seq !== record.seq + 1 && !(seq === record.seq && message.type === 'read')) { throw new Error('Invalid sequence') }
+    const read = message.type === 'read' || message.type === 'readBatch'
+    if (seq === record.seq && !read) { send(ws, reply); return }
+    if (seq !== record.seq + 1 && seq !== record.seq) { throw new Error('Invalid sequence') }
     let data: string | undefined
     try {
       data = await this.#apply(record, message, record.version)
@@ -431,6 +434,12 @@ export class RelayDO extends DurableObject<Env> {
     const workspace = this.env.WORKSPACES.getByName(job.project)
     let data: string | undefined
     switch (message.type) {
+      case 'readBatch':
+        data = JSON.stringify((await workspace.readBatch(jobId, message.paths)).map(file => file && encode(file)))
+        break
+      case 'stageBatch':
+        await workspace.stageBatch(jobId, seq, message.files)
+        break
       case 'read':
         data = encode(await workspace.readChunk(jobId, message.path, message.offset))
         break
@@ -458,7 +467,7 @@ export class RelayDO extends DurableObject<Env> {
       default: throw new Error('Unknown operation')
     }
     const current = this.#db.active(job.nodeId)
-    if (current?.job.jobId === jobId) {
+    if (current?.job.jobId === jobId && current.seq !== seq) {
       current.seq = seq
       this.#db.update(current)
     }

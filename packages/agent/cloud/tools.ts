@@ -50,17 +50,18 @@ function shell(relay: Relay, host: Host) {
         const started = await startCommand(relay, input)
         if (!started) {return result(unconfirmed, true)}
         if ('rejected' in started) {return result(started.rejected, true)}
-        await api.details({ jobId: input.jobId }, context)
       }
+      // Publish the signal address before subscribing. A previous wake (including
+      // a pre-upgrade deadline) has permanently closed the old Pi signal key.
+      const key = api.checkpoint ? crypto.randomUUID() : input.jobId
+      await api.details({ jobId: input.jobId, key }, context)
       const job = await relay.status(input.jobId, host.info().session.id).catch(() => undefined)
       if (job === null) {return result('Remote job disappeared. It was not restarted.', true)}
       if (job && finished(job.state)) {return result(`${commandOutput(job)}\n[${job.state}, exit ${job.exitCode ?? 'unknown'}]`, job.state !== 'succeeded')}
       if (job) {host.output(input.jobId, job.output)}
-      // A deadline or a wake permanently closes this Pi signal key. Long jobs
-      // must keep polling the original receipt, never re-arm the key or relaunch.
-      const waitForSignal = job?.watching && !await api.readSignal(JobEnded, input.jobId, context)
-      const retry = waitForSignal ? jobRecoveryMs : job && !job.watching ? 1000 : 5000
-      return { kind: 'sleep', until: api.now() + retry, checkpoint: input.jobId, ...(waitForSignal && { signals: [JobEnded.key(input.jobId)] }) }
+      // The Runtime watchdog checks the receipt without waking Pi or rewriting a checkpoint.
+      if (job?.watching) {return { kind: 'sleep', signals: [JobEnded.key(key)], checkpoint: input.jobId }}
+      return { kind: 'sleep', until: api.now() + (job ? 1000 : 5000), checkpoint: input.jobId }
     },
     async cancel(_, api, context) {
       const input = await api.memo<Command>('job', context)

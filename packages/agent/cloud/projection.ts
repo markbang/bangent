@@ -28,7 +28,8 @@ export class Projection {
       const { details } = tool
       if (tool.status !== 'done' && tool.name === 'bash' && tool.taskId && details && typeof details === 'object' &&
           'jobId' in details && typeof details.jobId === 'string') {
-        return { taskId: tool.taskId, callId: tool.callId, jobId: details.jobId }
+        const key = 'key' in details && typeof details.key === 'string' ? details.key : details.jobId
+        return { taskId: tool.taskId, callId: tool.callId, jobId: details.jobId, key }
       }
     }
   }

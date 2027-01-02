@@ -100,7 +100,7 @@ export class RuntimeDO extends DurableObject<Env> {
     const recovery = wake.active || this.pending && !waiting
     const now = Date.now()
     if (!recovery) {this.watchdog = Infinity}
-    else if (!Number.isFinite(this.watchdog) || this.watchdog <= now) {this.watchdog = now + 60_000}
+    else if (!Number.isFinite(this.watchdog) || this.watchdog <= now) {this.watchdog = now + jobRecoveryMs}
     const due = Math.min(this.watchdog, wake.at ?? Infinity, this.pending ? Infinity : Math.min(this.due, this.background.due), this.polling)
     if (this.armed === due) {return}
     this.armed = due
@@ -165,12 +165,16 @@ export class RuntimeDO extends DurableObject<Env> {
     }, context)
     this.projection.advance(observer.value)
     this.open = true
-    const shell = this.projection.shell
-    if (shell) {
-      const job = await this.relay.status(shell.jobId).catch(() => undefined)
-      if (job) {this.projection.shellOutput(shell.jobId, job.output)}
-    }
     await this.resume()
+    await this.checkShell()
+  }
+  private async checkShell() {
+    const shell = this.projection.shell
+    if (!shell || this.suspended) {return}
+    const job = await this.relay.status(shell.jobId).catch(() => undefined)
+    if (job === undefined) {return}
+    if (job) {this.projection.shellOutput(shell.jobId, job.output)}
+    if (!job || finished(job.state)) {await this.harness.signal(shell.taskId, JobEnded, shell.key, true, context)}
   }
   private async resume() {
     const saved = await this.saved()
@@ -232,8 +236,10 @@ export class RuntimeDO extends DurableObject<Env> {
       // An alarm can already be queued when purge deletes the session.
       if (!await this.ctx.storage.get('session')) {return}
       await this.arm({ active: true })
-      await this.start()
+      const warm = this.open
+      await this.start(undefined, true)
       if (!this.suspended) {
+        if (warm) {await this.checkShell()}
         this.harness.resume()
         const saved = await this.saved()
         if (saved.terminal) {await this.poll(saved.terminal)}
@@ -337,7 +343,7 @@ export class RuntimeDO extends DurableObject<Env> {
       }
       const shell = this.projection.shell
       if (shell?.jobId === jobId) {
-        await this.harness.signal(shell.taskId, JobEnded, jobId, true, context)
+        await this.harness.signal(shell.taskId, JobEnded, shell.key, true, context)
       } else if (this.pending === jobId) {
         const { terminal } = await this.saved()
         if (terminal?.jobId === jobId) {await this.poll(terminal)}

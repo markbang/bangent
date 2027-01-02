@@ -1,4 +1,7 @@
 export const chunkSize = 1024 * 1024
+export const batchFiles = 128
+export const batchBytes = chunkSize / 2
+export type Upload = { path: string; data: string }
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
 export type Storage = { id: string; kind: 'volume'; quotaBytes: number; readOnly: false }
   | { id: string; kind: 'directory'; readOnly: boolean }
@@ -41,17 +44,20 @@ export type Launch = {
   storage: Array<string>
   files: Array<Entry>
   manifest?: { token: string; base?: string; removed?: Array<string> }
+  batch?: boolean
   command: string
   environment?: Record<string, string>
 }
 export type Operation =
+  | { type: 'readBatch'; paths: Array<string> }
+  | { type: 'stageBatch'; files: Array<Upload> }
   | { type: 'read'; path: string; offset: number }
   | { type: 'stage'; path: string; offset: number; data: string }
   | { type: 'output'; text: string; reset?: boolean }
   | { type: 'finish'; exitCode: number; changes: Array<Entry>; removed: Array<string> }
   | { type: 'fail'; reason: 'files' | 'storage' | 'sandbox' | 'lost' | 'stopped' }
 export type Call = Operation & { jobId: string; seq: number }
-export type MachineMessage = Call | { type: 'hello'; profile: Profile; manifest?: boolean }
+export type MachineMessage = Call | { type: 'hello'; profile: Profile; manifest?: boolean; batch?: boolean }
   | { type: 'volumeResult'; id: string; data?: string; error?: string }
 export type RelayMessage = Launch
   | { type: 'welcome'; active: { jobId: string; seq: number; stopping: boolean } | null }

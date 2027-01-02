@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { RelayDO } from '../src/index'
 import { chunkSize, decode, encode } from '../src/wire'
-import type { Entry, RunInput, VolumeRequest } from '../src/wire'
+import type { Entry, RunInput, Upload, VolumeRequest } from '../src/wire'
 
 export { RelayDO }
 interface Env {
@@ -78,6 +78,16 @@ export class WorkspaceFixture extends DurableObject<Env> {
     const result = this.#chunks.get(path)?.slice(offset, offset + chunkSize)
     if (!result) { throw new Error('Missing') }
     return result
+  }
+  async readBatch(key: string, paths: Array<string>) {
+    const files = []
+    for (const path of paths) { files.push(await this.readChunk(key, path, 0)) }
+    this.#reads -= paths.length - 1
+    return files
+  }
+  stageBatch(key: string, _seq: number, files: Array<Upload>) {
+    for (const file of files) { this.stage(key, file.path, 0, decode(file.data)) }
+    this.#writes -= files.length - 1
   }
   stage(key: string, path: string, offset: number, data: Uint8Array) {
     this.renew(key)

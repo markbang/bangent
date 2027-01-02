@@ -12,7 +12,7 @@ const bundle = await build({
 const options = {
   modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-12-01', compatibilityFlags: ['nodejs_compat', 'fetch_redirect_error'],
   bindings: { BANGENT_PROVIDER: 'fake' }, durableObjects: {
-    RUNTIMES: { className: 'RuntimeDO', useSQLite: true }, COMPUTER: { className: 'ComputerDO', useSQLite: true },
+    RUNTIMES: { className: 'RuntimeFixture', useSQLite: true }, COMPUTER: { className: 'ComputerDO', useSQLite: true },
     WORKSPACES: { className: 'ComputerDO', useSQLite: true }, RELAY: { className: 'ComputerDO', useSQLite: true },
   },
 }
@@ -161,7 +161,15 @@ try {
   await until(snapshot, page => Object.values(page.view.tools).some(tool => tool.partialResult))
   const [jobId] = Object.entries(await json('/rail')).find(([, row]) => row.command === 'long-running')
   await json(`${path}/wake-job`, { jobId })
+  await until(() => json('/rail'), rows => rows[jobId].state === 'succeeded')
+  await json(`${path}/wake-job`, { jobId })
   check(answer(await settled()).includes('Ran long-running'), 'keep watching the original job after the one-shot signal closes')
+  await tool('bash', { command: 'lost-wake' })
+  await until(snapshot, page => Object.values(page.view.tools).some(tool => tool.partialResult))
+  await json(`${path}/recover`, {})
+  await json(`${path}/recover`, {})
+  check(answer(await settled()).includes('Ran lost-wake'), 'watchdog recovered a missed node notification')
+  check(Object.values(await json('/rail')).filter(row => row.command === 'lost-wake').length === 1, 'no second dispatch')
   await tool('bash', { command: 'hang' })
   await until(snapshot, page => Object.values(page.view.tools).some(tool => tool.partialResult))
   await json(`${path}/abort`, {})
