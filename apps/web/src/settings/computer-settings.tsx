@@ -212,6 +212,7 @@ export function ComputerSettings({ needsEnvironment, needsHome, onHomeUnsupporte
                 <p {...props(styles.note)}>
                   {[
                     t(!node.online ? 'computer.offline' : node.busy ? 'computer.busy' : 'computer.online'),
+                    node.online && node.slots && t('activity.slots', { used: node.running ?? 0, total: node.slots }),
                     node.executor === 'host' ? t('computer.host') : node.executor && 'Docker',
                     node.platform,
                     node.arch,
@@ -381,11 +382,11 @@ function ProjectSettings({
         </>
       )}
       {devices.jobs
-        .filter((job) => ['starting', 'running', 'stopping'].includes(job.state))
+        .filter((job) => ['queued', 'starting', 'running', 'stopping'].includes(job.state))
         .map((job) => (
           <div key={job.jobId} {...props(styles.row)}>
             <span>
-              {nodes.find((n) => n.id === job.nodeId)?.name} · {new Date(job.createdAt).toLocaleTimeString(locale)}
+              {job.state === 'queued' && `${t('activity.waiting')} · `}{nodes.find((n) => n.id === job.nodeId)?.name} · {new Date(job.createdAt).toLocaleTimeString(locale)}
             </span>
             <Button
               disabled={busy}

@@ -46,8 +46,8 @@ export type Workspace = {
   files(q?: string): Promise<Array<string>>
   grep(pattern: string, path?: string): Promise<string>
 }
-export type Command = { project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
-type Job = { state: 'starting' | 'running' | 'stopping' | 'succeeded' | 'failed' | 'stopped' | 'interrupted'; exitCode: number | null; error?: string }
+export type Command = { sessionId?: string; project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
+type Job = { state: 'queued' | 'starting' | 'running' | 'stopping' | 'succeeded' | 'failed' | 'stopped' | 'interrupted'; exitCode: number | null; error?: string }
 export type Relay = {
   start(input: Command): Promise<Job | Rejection>
   status(jobId: string, watcher?: string): Promise<(Job & { output: string; watching?: boolean }) | null>

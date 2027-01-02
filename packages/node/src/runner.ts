@@ -10,7 +10,7 @@ import type { Exchange } from './workspace'
 
 export const detach = Symbol('detach')
 
-export type Task = { name: string; root: string; mounts: Array<Mount>; gpu: boolean; environment?: Record<string, string> }
+export type Task = { slot?: number; name: string; root: string; mounts: Array<Mount>; gpu: boolean; environment?: Record<string, string> }
 export interface Executor {
   readonly mode: ExecutorMode
   start(task: Task): Promise<void>
@@ -27,11 +27,16 @@ function isJournal(value: unknown): value is Journal {
     && 'files' in value && Array.isArray(value.files)
 }
 
+export function journalName(slot: number): string { return slot === 0 ? 'active.json' : `active-${slot}.json` }
+
 export class Runner {
   readonly #journal: string
-  constructor(private readonly home: string, private readonly executor: Executor, readonly storage: Storage) {
-    this.#journal = join(home, 'active.json')
+  monitored?: { jobId: string; name: string; dir: string }
+  constructor(private readonly home: string, private readonly executor: Executor, readonly storage: Storage, private readonly slot = 0) {
+    this.#journal = join(home, journalName(slot))
   }
+
+  forSlot(slot: number): Runner { return new Runner(this.home, this.executor, this.storage, slot) }
 
   async #previous(): Promise<Journal | undefined> {
     if (!await Bun.file(this.#journal).exists()) { return }
@@ -87,12 +92,14 @@ export class Runner {
         await savePrivate(this.#journal, task)
         await writeFile(join(root, 'job.sh'), fresh.command, { flag: 'wx', mode: 0o600 })
         signal.throwIfAborted()
-        await this.executor.start({ name: task.name, root, mounts, gpu: fresh.gpu, environment: fresh.environment })
+        await this.executor.start({ slot: this.slot, name: task.name, root, mounts, gpu: fresh.gpu, environment: fresh.environment })
       } else {
         // The job is independent of this client. Replay its retained output, never its command.
         await exchange({ type: 'output', text: '', reset: true })
       }
+      this.monitored = { jobId, name: task.name, dir: join(this.home, task.name) }
       const exitCode = await this.executor.follow(task.name, async (text) => { await exchange({ type: 'output', text }) }, signal)
+      this.monitored = undefined
       await this.clean()
       signal.throwIfAborted()
       reason = 'files'

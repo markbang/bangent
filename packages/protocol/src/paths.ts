@@ -14,6 +14,7 @@ export const paths = {
   config: '/api/config',
   computer: '/api/computer',
   nodes: '/api/nodes',
+  nodeActivity: (session: string) => `/api/nodes/activity?session=${segment(session)}`,
   pair: '/api/nodes/pair',
   selectDevice: '/api/nodes/selection',
   device: (id: string) => `/api/nodes/${segment(id)}`,

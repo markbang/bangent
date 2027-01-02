@@ -20,6 +20,12 @@ bangent-node start
 
 **主机模式没有沙箱。** 将示例地址换成自己的 Worker，核对地址后输入 `host` 授权。命令以当前账号权限运行，可访问本地文件、凭据和网络。在「设置 → 设备与存储」生成一次性配对码，按隐藏提示粘贴，不要写入命令行参数。`start` 在前台运行。
 
+## Concurrent jobs / 并发任务
+
+With an updated Worker, Node 0.7.0 runs two projects at once by default. Set `maxConcurrentTasks` (1–16) in `~/.bangent-node/config.json` while stopped, run `bangent-node check`, then restart. Jobs sharing a project queue for the same checkout. Open the summary above the chat composer to view job CPU, memory and node totals. Docker limits are per container.
+
+配合新版 Worker，0.7.0 节点默认可同时运行两个不同项目。停止节点后在 `~/.bangent-node/config.json` 中设置 `maxConcurrentTasks`（1–16），运行 `bangent-node check` 并重启。同一项目的任务排队复用原工作区。点开会话输入框上方的摘要可查看任务 CPU、内存和整机用量。Docker 资源限制按容器计算。
+
 ## Command environment / 命令环境变量
 
 With an updated Worker and Node **0.3.0+**, variables explicitly saved in owner settings follow new host and Docker jobs across **all projects** and device switches. Upgrade older devices before saving variables; they remain usable when none are saved. Trust every eligible device, project and dependency. Commands can read and disclose the values. Exact echoes are masked before output is retained, but transformed output and files are not filtered. Never paste secrets into chat or command arguments.

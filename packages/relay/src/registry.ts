@@ -1,4 +1,4 @@
-import { storageId } from './wire'
+import { maxSlots, storageId } from './wire'
 import type { Job, Profile, Rejection, Selection, Storage } from './wire'
 
 export type Device = { id: string; tokenHash: string; seen: number; connection?: string; profile?: Profile }
@@ -10,6 +10,10 @@ export type RecordOfJob = {
   committing?: boolean
   renewed: number
   watcher?: string
+  sessionId?: string
+  slot?: number
+  gpu?: boolean
+  storage?: Array<string>
 }
 
 export function id(value: string): boolean {
@@ -17,6 +21,8 @@ export function id(value: string): boolean {
 }
 
 export function parseProfile(input: Profile): Profile {
+  const slots = input.slots ?? 1
+  if (!Number.isInteger(slots) || slots < 1 || slots > maxSlots) { throw new Error('Invalid concurrency') }
   const { name, platform, arch, executor = 'docker', environment = false, piHome = false, gpu, storage } = input
   if (!id(name) || !id(platform) || !id(arch) || (executor !== 'host' && executor !== 'docker') || typeof gpu !== 'boolean'
     || typeof piHome !== 'boolean' || typeof environment !== 'boolean' || !Array.isArray(storage) || storage.length > 16 || new Set(storage.map((store) => store.id)).size !== storage.length) {
@@ -32,7 +38,7 @@ export function parseProfile(input: Profile): Profile {
     }
     throw new Error('Invalid storage')
   })
-  return { name, platform, arch, executor, environment, piHome, gpu, storage: stores }
+  return { slots, name, platform, arch, executor, environment, piHome, gpu, storage: stores }
 }
 
 type Requirements = Selection & { environment?: boolean; piHome?: boolean }
@@ -102,11 +108,29 @@ export class Registry {
     if (!record) { throw new Error('Unknown job') }
     return record
   }
-  active(nodeId: string): RecordOfJob | undefined {
-    const key = this.kv.get<string>(`active:${nodeId}`)
+  // Slot zero retains the pre-concurrency key across Worker upgrades.
+  private key(nodeId: string, slot = 0) { return slot ? `active:${nodeId}:${slot}` : `active:${nodeId}` }
+  active(nodeId: string, slot = 0): RecordOfJob | undefined {
+    const key = this.kv.get<string>(this.key(nodeId, slot))
     return key ? this.get(key) : undefined
   }
-  ongoing(): Array<string> { return Array.from(this.kv.list<string>({ prefix: 'active:' }), ([, key]) => key) }
+  running(): Array<RecordOfJob> {
+    return Array.from(this.kv.list<string>({ prefix: 'active:' }), ([, key]) => this.require(key))
+  }
+  queue(): Array<string> { return this.kv.get<Array<string>>('queue') ?? [] }
+  enqueue(record: RecordOfJob, command: string): void {
+    this.kv.put(`waiting:${record.job.jobId}`, command)
+    this.kv.put('queue', [...this.queue(), record.job.jobId])
+    this.update(record)
+  }
+  dequeue(jobId: string): string {
+    const command = this.kv.get<string>(`waiting:${jobId}`)
+    if (!command) { throw new Error('Missing queued command') }
+    this.kv.delete(`waiting:${jobId}`)
+    this.kv.put('queue', this.queue().filter(key => key !== jobId))
+    return command
+  }
+  ongoing(): Array<string> { return [...this.running().map(r => r.job.jobId), ...this.queue()] }
 
   list(project?: string): Array<Job> {
     const recent = this.kv.get<Array<Job>>('recent') ?? []
@@ -115,7 +139,7 @@ export class Registry {
   }
 
   reserve(record: RecordOfJob): void {
-    this.kv.put(`active:${record.job.nodeId}`, record.job.jobId)
+    this.kv.put(this.key(record.job.nodeId, record.slot), record.job.jobId)
     this.update(record)
   }
 
@@ -132,12 +156,13 @@ export class Registry {
 
   end(record: RecordOfJob, state: 'succeeded' | 'failed' | 'stopped' | 'interrupted', error?: string, exitCode: number | null = null) {
     const { job } = record
-    const latest = this.active(job.nodeId)
-    if (latest?.job.jobId !== job.jobId) { return }
+    const latest = this.get(job.jobId)
+    if (latest?.job.state === 'queued') { this.dequeue(job.jobId) }
+    else if (this.active(job.nodeId, record.slot)?.job.jobId === job.jobId) { this.kv.delete(this.key(job.nodeId, record.slot)) }
+    else { return }
     delete record.watcher
     Object.assign(job, { state, error, exitCode, updatedAt: Date.now() })
-    this.kv.put(`job:${job.jobId}`, record)
-    this.kv.delete(`active:${job.nodeId}`)
+    this.kv.put(`job:${job.jobId}`, { job, fingerprint: record.fingerprint, seq: record.seq, renewed: record.renewed } satisfies RecordOfJob)
     // Keep receipts after evicting the output so an old tool ID can never run twice.
     const recent = this.kv.get<Array<Job>>('recent') ?? []
     recent.unshift(job)
@@ -146,7 +171,7 @@ export class Registry {
       if (expired) { this.kv.delete(`out:${expired.jobId}`) }
     }
     this.kv.put('recent', recent)
-    return latest.watcher
+    return latest?.watcher
   }
 
   output(jobId: string): string { return this.kv.get<string>(`out:${jobId}`) ?? '' }

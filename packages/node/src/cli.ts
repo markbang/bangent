@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { open, readFile, rm } from 'node:fs/promises'
+import { open, readFile, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { version } from '../npm/package.json'
 import { NodeClient } from './client'
@@ -88,7 +88,7 @@ async function main(): Promise<void> {
     const path = join(home, 'credentials.json')
     if (command === 'pair' || command === 'mode') {
       failure = msg('Finish or stop the previous job before changing this pairing.', '请先完成或停止原任务，再更改配对。')
-      if (await Bun.file(join(home, 'active.json')).exists()) { throw new Error('Active job') }
+      if ((await readdir(home)).some(file => /^active(-\d+)?\.json$/.test(file))) { throw new Error('Active job') }
       if (command === 'pair') {
         failure = msg('Use your Worker HTTPS origin. Revoke an existing pairing before replacing it.', '请使用 Worker 的 HTTPS 地址，重新配对前先撤销原配对。')
         const origin = originOf(value)
@@ -107,8 +107,8 @@ async function main(): Promise<void> {
       }
       return
     }
-    failure = msg('Check config.json, storage roots and permissions. Use absolute, non-overlapping directories.',
-      '请检查 config.json、存储目录和权限，使用互不重叠的绝对路径。')
+    failure = msg('Check config.json, maxConcurrentTasks (1–16), storage roots and permissions. Use absolute, non-overlapping directories.',
+      '请检查 config.json、maxConcurrentTasks（1–16）、存储目录和权限，使用互不重叠的绝对路径。')
     const config = await loadConfig(home)
     failure = msg('Pair first. Check credentials.json ownership and mode 0600.', '请先配对，检查 credentials.json 的所有者和权限（0600）。')
     const auth = await Bun.file(path).exists() ? await credentials(home) : undefined
@@ -134,8 +134,8 @@ async function main(): Promise<void> {
     }
     const runner = new Runner(home, executor, new Storage(home, config))
     const node = new NodeClient(auth, profile(config, mode), runner)
-    failure = msg('Node disconnected. Check active.json and the device pairing before restarting.',
-      '节点已断开，请检查 active.json 和设备配对后再启动。')
+    failure = msg('Node disconnected. Check active*.json and the device pairing before restarting.',
+      '节点已断开，请检查 active*.json 和设备配对后再启动。')
     process.stdout.write(msg(`Starting ${mode} node for ${auth.origin}.\n`, `正在以 ${mode} 模式连接 ${auth.origin}。\n`))
     const shutdown = new AbortController()
     const detach = () => { shutdown.abort() }

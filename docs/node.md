@@ -26,7 +26,13 @@ Replace the example address with your Worker’s HTTPS origin (no path, query or
 
 ## Choose a device and run a job
 
-Check that the paired device is online. Auto mode picks an idle compatible device. A project can override the global selection. Pin a device before selecting its storage; pinned jobs never fail over. A device runs one job at a time, and the Worker leases the project for one writer. Changing devices affects **new** jobs only.
+Check that the paired device is online. Auto mode prefers a compatible device with an available slot. A project can override the global selection. Pin a device before selecting its storage. Queued jobs stay on the selected device; changing devices affects **new** jobs only.
+
+**Concurrency and waiting:** with the updated Worker and `bangent-node` 0.7.0+, a device runs two different projects concurrently by default. Set `maxConcurrentTasks` (integer, 1–16) in the local `config.json`, check and restart. Older clients have one slot. Docker limits apply per container; host jobs share machine resources. Each project reuses its checkout and cache, with one writer even across devices. Two GPU jobs or two jobs using the same storage export also serialize on that device.
+
+When compatible devices are busy, Relay holds the command until dispatch (up to 64 waiting per owner). The oldest eligible jobs start first; a blocked project does not block unrelated work. Queued jobs hold no workspace lease and can be stopped from Devices and storage. At dispatch Relay removes the queued command and loads current command variables and Home resources. Never embed secrets in a command. Offline or incompatible devices cannot accept new work.
+
+**Session monitor:** above the private chat composer, open the queue position or usage summary to see occupied slots, CPU and memory trends and peaks over the last minute. Sampling runs about every two seconds. History lives only in the current page. Job CPU counts one core as 100%; node CPU counts all cores as 100%. Node memory is total minus free, including cache. Host jobs estimate CPU and summed RSS by process group using `ps` (shared pages may count twice). Containers use `docker stats`. If job accounting is unavailable the monitor labels node totals separately. Legacy nodes show only status.
 
 **Online but unable to run commands?** Refresh **Settings → Devices and storage**. Including Home resources requires `bangent-node` 0.5.0+; saved command variables require 0.3.0+. Upgrade and restart the client when idle, or select a trusted device with the required capabilities. Turning off the [optional Home mount](pi-resources.md) does not stop Pi from loading global resources. If dispatch is unconfirmed, check the original job and its effects before retrying.
 
@@ -67,6 +73,7 @@ Edit `config.json` while the Node is stopped, then run `bangent-node check` and 
   "name": "Studio",
   "image": "bangent-node:local",
   "network": "none",
+  "maxConcurrentTasks": 2,
   "cpus": 2,
   "memoryMiB": 2048,
   "gpu": "0",
@@ -89,7 +96,7 @@ By default Docker runs as the local non-root UID/GID, with no network, a read-on
 
 ## Revoke, recover and verify
 
-Recall cold files, stop active work, then revoke the device in owner settings. Revocation disconnects it and invalidates its credential. A disconnected or revoked device can still have local data or a running job. Inspect your processes or `docker ps -a --filter name=bangent-`. Never delete `active.json` to force a retry. Restart the same Node first. To pair again, stop the old client, remove its `credentials.json` **after** revocation and issue a new code. Keep different owners on separate state directories and exports.
+Recall cold files, stop active work, then revoke the device in owner settings. Revocation disconnects it and invalidates its credential. A disconnected or revoked device can still have local data or a running job. Inspect your processes or `docker ps -a --filter name=bangent-`. Never delete `active.json` or `active-*.json` to force a retry. Restart the same Node first. To pair again, stop the old client, remove its `credentials.json` **after** revocation and issue a new code. Keep different owners on separate state directories and exports.
 
 If offline, check the Worker origin, time, TLS, proxy support for WebSocket upgrades and the `Authorization` header. If a device stays busy, inspect the job before resubmitting. If Docker fails, check `docker info`, `docker image inspect bangent-node:local`, bind-sharing permissions and available resources. For quota or sync errors, check available space, unsupported paths and the selected volume. Local files are not a replacement for a backup.
 

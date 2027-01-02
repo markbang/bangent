@@ -11,6 +11,8 @@ export type Device = {
   gpu: boolean
   online: boolean
   busy: boolean
+  slots?: number
+  running?: number
   lastSeen: number
   storage: Array<
     { id: string; kind: 'directory'; readOnly: boolean } | { id: string; kind: 'volume'; quotaBytes: number; readOnly: false }
@@ -36,3 +38,16 @@ export type WorkspaceInfo = Project & {
 }
 export type ComputerInfo = { projects: Array<WorkspaceInfo>; attachments: number; indexBytes: number; s3: boolean }
 export type ProjectBrief = { revision: string; body: string }
+
+export type ResourceSample = { at: number; cpu: number; used: number }
+export type NodeActivity = {
+  jobId: string
+  state: 'queued' | 'starting' | 'running' | 'stopping'
+  node?: string
+  online: boolean
+  slots: number
+  running: number
+  position: number
+  metrics?: ResourceSample & { total: number }
+  task?: ResourceSample
+}

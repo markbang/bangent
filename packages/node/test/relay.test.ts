@@ -83,7 +83,7 @@ async function fixture() {
     assert(value && typeof value === 'object' && 'code' in value && typeof value.code === 'string')
     return value.code
   }
-  async function machine(config: Config = defaults, missing?: 'environment' | 'piHome') {
+  async function machine(config: Config = defaults, missing?: 'environment' | 'piHome' | 'slots') {
     const home = await mkdtemp(join(root, 'home-'))
     const code = await issue()
     await pair(home, origin, code)
@@ -183,7 +183,9 @@ test('Home mounting distinguishes a legacy node, a busy compatible node and a fa
   expect(await rejection('pinned-old', old.auth.nodeId)).toEqual({ rejected: 'home-version' })
   await env.json('/start', input('capable'))
   await eventually(() => current.docker.starts.length === 1)
-  expect(await rejection('occupied')).toEqual({ rejected: 'busy' })
+  expect(await env.json('/start', input('occupied'))).toMatchObject({ state: 'queued', nodeId: current.auth.nodeId })
+  await env.json('/api/nodes/jobs/occupied/stop', {})
+  await env.completed('occupied', 'stopped')
   current.docker.codes.set(current.docker.starts[0].name, 0)
   await env.completed('capable')
   current.controller.abort()
@@ -248,6 +250,74 @@ test('owner variables follow new jobs across projects and devices, never receipt
   await env.completed('cleared')
   expect(first.docker.starts).toHaveLength(1)
   expect(second.docker.starts).toHaveLength(1)
+}, 20_000)
+
+test('parallel slots resume independently; FIFO waits for the shared checkout without blocking other projects', async () => {
+  await using env = await fixture()
+  const node = await env.machine()
+  const { docker } = node
+  const first = { ...input('a'), sessionId: 'chat-a' }
+  const second = { ...input('b'), project: 'other', sessionId: 'chat-b' }
+  const waiting = { ...input('next'), sessionId: 'chat-c' }
+  expect(await env.json('/start', first)).toMatchObject({ state: 'running' })
+  await eventually(() => docker.starts.length === 1)
+  expect(await env.json('/start', waiting)).toMatchObject({ state: 'queued' })
+  expect(await env.json('/start', second)).toMatchObject({ state: 'running' })
+  await eventually(() => docker.starts.length === 2)
+  const [a, b] = docker.starts
+  expect(a.root).not.toBe(b.root)
+  expect(await env.json('/api/nodes/activity?session=chat-c')).toMatchObject({ jobs: [{ state: 'queued', position: 1, running: 2, slots: 2 }] })
+  expect(await env.json('/api/nodes/activity?session=missing')).toEqual({ jobs: [] })
+  expect(await env.json('/start', { ...input('third'), project: 'three' })).toMatchObject({ state: 'queued' })
+  expect(await env.json('/start', input('last'))).toMatchObject({ state: 'queued' })
+  expect(await env.json('/start', waiting)).toMatchObject({ state: 'queued' })
+  expect(JSON.stringify(await env.json('/api/nodes'))).not.toContain(waiting.command)
+  await env.hibernate()
+  node.controller.abort()
+  await node.task
+  node.start()
+  docker.logs.get(a.name)?.push('only-a')
+  docker.logs.get(b.name)?.push('only-b')
+  await eventually(async () => JSON.stringify(await env.json('/api/nodes/jobs/b')).includes('only-b'))
+  await env.json('/api/nodes/jobs/b/stop', {})
+  await env.completed('b', 'stopped')
+  await eventually(() => docker.starts.length === 3)
+  expect(await env.json('/api/nodes/jobs/third')).toMatchObject({ state: 'running' })
+  expect(await env.json('/api/nodes/jobs/a')).toMatchObject({ state: 'running', output: 'only-a' })
+  expect(await env.json('/api/nodes/jobs/next')).toMatchObject({ state: 'queued' })
+  docker.codes.set(a.name, 0)
+  await env.completed('a')
+  await eventually(() => docker.starts.length === 4)
+  expect(docker.starts[3].root).toBe(a.root)
+  expect(await env.json('/api/nodes/jobs/next')).toMatchObject({ state: 'running' })
+  expect(await env.json('/api/nodes/jobs/last')).toMatchObject({ state: 'queued' })
+  docker.codes.set(docker.starts[2].name, 0)
+  docker.codes.set(docker.starts[3].name, 0)
+  await env.completed('third')
+  await env.completed('next')
+  await eventually(() => docker.starts.length === 5)
+  docker.codes.set(docker.starts[4].name, 0)
+  await env.completed('last')
+  expect(await env.json('/api/nodes/activity?session=chat-c')).toEqual({ jobs: [] })
+}, 20_000)
+
+test('a legacy single-slot node accepts a queue without exposing settings or running cancelled jobs', async () => {
+  await using env = await fixture()
+  const { docker } = await env.machine(defaults, 'slots')
+  await env.json('/start', input('one'))
+  await eventually(() => docker.starts.length === 1)
+  const two = { ...input('two'), project: 'other' }
+  expect(await env.json('/start', two)).toMatchObject({ state: 'queued' })
+  await env.json('/api/nodes/jobs/two/stop', {})
+  expect(await env.json('/start', two)).toMatchObject({ state: 'stopped' })
+  expect(await env.json('/start', { ...input('three'), project: 'other' })).toMatchObject({ state: 'queued' })
+  await env.save({ EXAMPLE_TOKEN: 'after-queue' })
+  docker.codes.set(docker.starts[0].name, 0)
+  await eventually(() => docker.starts.length === 2)
+  expect(docker.starts[1].environment).toEqual({ EXAMPLE_TOKEN: 'after-queue' })
+  docker.codes.set(docker.starts[1].name, 0)
+  await env.completed('three')
+  expect(docker.starts).toHaveLength(2)
 }, 20_000)
 
 test('command variable names protect the execution environment; limits count UTF-8 bytes', () => {
@@ -495,9 +565,17 @@ test.skipIf(process.getuid?.() === 0)('CLI and real host: local consent, direct 
       while ! test -f "$BANGENT_MOUNTS/repo/go"; do sleep .1; done
       printf '%s!\\n' "\${EXAMPLE_TOKEN:8}" >&2
       echo 完成 >&2`
-    const job = { ...input('native'), command: script }
+    const job = { ...input('native'), command: script, sessionId: 'host-chat' }
     await env.json('/start', job)
     await eventually(async () => JSON.stringify(await env.json('/api/nodes/jobs/native')).includes(String.raw`running\n`))
+    // A second supervisor must attach to its own receipt without displacing slot zero.
+    await env.json('/api/nodes/selection', { project: 'parallel', nodeId })
+    expect(await env.json('/run', { ...input('parallel'), project: 'parallel', command: 'echo slot-two' }))
+      .toEqual({ output: 'slot-two\n', exitCode: 0 })
+    const activity = '/api/nodes/activity?session=host-chat'
+    await eventually(async () => JSON.stringify(await env.json(activity)).includes('"task":'), 10_000)
+    expect(await env.json(activity)).toMatchObject({ jobs: [{ state: 'running', metrics: { total: expect.any(Number) }, task: { cpu: expect.any(Number), used: expect.any(Number) } }] })
+    expect(JSON.stringify(await env.json(activity))).not.toContain('EXAMPLE_TOKEN')
     const journal = await Bun.file(join(home, 'active.json')).json()
     const local = join(home, journal.name, 'status.json')
     const before = '[REDACTED]\nrunning\n'
@@ -550,6 +628,7 @@ set -eu
 case $1 in
   info) echo linux ;;
   image|rm) ;;
+  stats) echo "\${!#} 137.50% 18.25MiB / 2GiB" ;;
   create)
     [[ " $* " == *' --interactive --log-driver none '* ]] || exit 1
     printf '%s' "\${!#}" > "$BANGENT_NODE_HOME/entry" ;;
@@ -581,6 +660,12 @@ esac\n`, { mode: 0o755 })
       printf '%s\\n' "$EXAMPLE_TOKEN" >&2
       printf '%s' "$V30"`
     expect(await env.json('/run', { ...input('attached'), command })).toEqual({ output: '[REDACTED]\n[REDACTED]', exitCode: 0 })
+    await env.json('/start', { ...input('container-stats'), sessionId: 'docker-chat', command: 'for i in {1..120}; do test -f done && exit 0; sleep .1; done; exit 1' })
+    const activity = '/api/nodes/activity?session=docker-chat'
+    await eventually(async () => JSON.stringify(await env.json(activity)).includes('"task":'), 10_000)
+    expect(await env.json(activity)).toMatchObject({ jobs: [{ task: { cpu: 137.5, used: 18.25 * 1024 ** 2 } }] })
+    await writeFile(join(home, 'projects', hash('example'), 'done'), '')
+    await env.completed('container-stats')
     await writeFile(join(home, 'truncate'), '')
     await env.save({ EXAMPLE_TOKEN: secret })
     expect(await env.json('/run', { ...input('truncated'), command: 'echo must-not-start' })).toEqual({ output: '', exitCode: 125 })

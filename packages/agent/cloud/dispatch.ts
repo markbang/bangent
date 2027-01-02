@@ -8,7 +8,7 @@ const reasons: Record<Rejection['rejected'], string> = {
   unpaired: 'Pair a node in Settings → Devices and storage. · 请先在「设置 → 设备与存储」配对设备。',
   selection: 'Selected node no longer paired. Select another device. · 指定设备已解除配对，请重新选择设备。',
   offline: 'No selected node is online. Check bangent-node and its connection. · 没有符合选择的在线设备，请检查 bangent-node 进程和网络连接。',
-  busy: 'Compatible nodes are busy. Wait for the current job to finish. · 可用设备正在使用中，请等待当前任务结束。',
+  busy: 'The job queue is full. Wait for a slot. · 任务队列已满，请稍后再试。',
   gpu: 'No online node matches the GPU requirement. · 在线设备不满足 GPU 要求，请检查项目的 GPU 设置。',
   storage: 'Selected storage is unavailable on this node. · 所选存储在该设备上不可用，请检查项目的挂载设置。',
   'home-version': 'Home mounting requires bangent-node 0.5.0+. Upgrade and restart the client. · 挂载 Home 资源需要 bangent-node 0.5.0 或更高版本，请升级并重启客户端。',

@@ -58,6 +58,7 @@ import { HistoryMatchView } from './history-location'
 import { useHistorySearch } from './use-history-search'
 import { TranscriptSearchBar } from './transcript-search-bar'
 import { outputSpeed } from './usage'
+import { SessionActivity } from './session-activity'
 import { useSessionStats } from './use-session-stats'
 import { useFirstMemory, useSubmissions } from './use-submissions'
 import type { PendingSubmission } from './use-submissions'
@@ -388,6 +389,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }, [missing])
 
   const running = view?.running ?? false
+  const executing = !!view?.bash || Object.values(view?.tools ?? {}).some(tool => tool.running && (tool.toolName === 'bash' || tool.toolName === 'bg_run'))
   const compacting = view?.compacting !== null && view?.compacting !== undefined
   const speed = view === undefined ? undefined : outputSpeed(view)
   const stats = useSessionStats(sessionId, load)
@@ -1500,6 +1502,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 ))}
             </div>
             {startError ? <div role="alert" {...props(styles.status)}>{startError}<Button disabled={referenceConflict} onClick={() => send()}>{t('common.retry')}</Button></div> : null}
+            {ready && sessionId && !snapshot?.session.shared ? (
+              <SessionActivity key={sessionId} session={sessionId} running={executing} computer={settings?.computer} />
+            ) : null}
             <Composer
               sessionId={sessionId}
               inputRef={composerInput}

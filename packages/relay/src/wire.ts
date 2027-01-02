@@ -5,9 +5,10 @@ export type Upload = { path: string; data: string }
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
 export type Storage = { id: string; kind: 'volume'; quotaBytes: number; readOnly: false }
   | { id: string; kind: 'directory'; readOnly: boolean }
-export type Profile = { name: string; platform: string; arch: string; executor?: 'host' | 'docker'; environment?: boolean; piHome?: boolean; gpu: boolean; storage: Array<Storage> }
+export const maxSlots = 16
+export type Profile = { slots?: number; name: string; platform: string; arch: string; executor?: 'host' | 'docker'; environment?: boolean; piHome?: boolean; gpu: boolean; storage: Array<Storage> }
 export type Selection = { nodeId: string | null; gpu: boolean; storage: Array<string> }
-export type RunInput = { project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
+export type RunInput = { sessionId?: string; project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
 // Only definite pre-dispatch failures. An RPC exception is not proof the command didn't run.
 export type Rejection = {
   rejected: 'invalid-input' | 'job-conflict' | 'unpaired' | 'selection' | 'offline' | 'busy' | 'gpu' | 'storage'
@@ -17,7 +18,7 @@ export type Job = {
   jobId: string
   project: string
   nodeId: string
-  state: 'starting' | 'running' | 'stopping' | 'succeeded' | 'failed' | 'stopped' | 'interrupted'
+  state: 'queued' | 'starting' | 'running' | 'stopping' | 'succeeded' | 'failed' | 'stopped' | 'interrupted'
   createdAt: number
   updatedAt: number
   exitCode: number | null
@@ -36,6 +37,7 @@ export type Volume = {
 export type VolumeRequest = Omit<Volume, 'data'> & { data?: string }
 export type PiMount = Array<{ path: string; data: string; executable: boolean }>
 export type Launch = {
+  slot?: number
   piHome?: PiMount
   type: 'launch'
   jobId: string
@@ -57,10 +59,13 @@ export type Operation =
   | { type: 'finish'; exitCode: number; changes: Array<Entry>; removed: Array<string> }
   | { type: 'fail'; reason: 'files' | 'storage' | 'sandbox' | 'lost' | 'stopped' }
 export type Call = Operation & { jobId: string; seq: number }
-export type MachineMessage = Call | { type: 'hello'; profile: Profile; manifest?: boolean; batch?: boolean }
+export type TaskUsage = { cpu: number; used: number }
+export type Metrics = TaskUsage & { total: number; tasks: Array<TaskUsage & { jobId: string }> }
+export type Assignment = { slot?: number; jobId: string; seq: number; stopping: boolean }
+export type MachineMessage = Call | { type: 'metrics'; sample: Metrics } | { type: 'hello'; profile: Profile; manifest?: boolean; batch?: boolean }
   | { type: 'volumeResult'; id: string; data?: string; error?: string }
 export type RelayMessage = Launch
-  | { type: 'welcome'; active: { jobId: string; seq: number; stopping: boolean } | null }
+  | { type: 'welcome'; active: Assignment | null; assignments?: Array<Assignment> }
   | { type: 'stop'; jobId: string }
   | { type: 'reply'; jobId: string; seq: number; data?: string; error?: string }
   | { type: 'volume'; id: string; request: VolumeRequest }

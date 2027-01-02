@@ -2,7 +2,7 @@ import type { PiChange, PiPreferences } from '@bangent/protocol'
 import { encodeMemoryProject, foldedTranscript, memoryPageHeader, memoryProjectHeader, paths, richViewsHeader } from '@bangent/protocol';
 import type { AnswerAction, CurrentAnswer, FirstMemoryFrame, FollowUpAction, FollowUpsAnswer, Workbench } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
-import type { CommandVariable, CommandVariableInput, ComputerInfo, DeviceChoice, Devices, FileManifest, Pairing, Placement, ProjectBrief, ProviderDraft } from '@bangent/protocol'
+import type { CommandVariable, CommandVariableInput, ComputerInfo, DeviceChoice, Devices, NodeActivity, FileManifest, Pairing, Placement, ProjectBrief, ProviderDraft } from '@bangent/protocol'
 import type { MemoryPage } from './first-memory'
 import type { ChangeProjectDefault, ChangeProjectMemory, ProjectDefaultCount, ProjectDefaults, ProjectMemoryResult, ToolResult, TrustQuestion } from '@bangent/protocol'
 import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SetupCredentials, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
@@ -187,6 +187,7 @@ export function createClient({ baseUrl = '', collections: lists, richViews, fetc
 
     computer: {
       info: (options?: CallOptions) => read<ComputerInfo>(paths.computer, options),
+      activity: (session: string, options?: CallOptions) => read<{ jobs: Array<NodeActivity> }>(paths.nodeActivity(session), options),
       devices: (project?: string, options?: CallOptions) => read<Devices>(project ? `${paths.nodes}?project=${encodeURIComponent(project)}` : paths.nodes, options),
       pair: () => read<Pairing>(paths.pair, { method: 'POST' }),
       revoke: (id: string) => read<Ok>(paths.device(id), { method: 'DELETE' }),

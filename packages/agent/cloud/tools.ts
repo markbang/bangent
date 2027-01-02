@@ -37,7 +37,7 @@ function relative(path: string, cwd: string) {
 }
 
 export function commandFor(info: SessionContext, command: string): Command {
-  return { jobId: crypto.randomUUID(), command, project: info.session.project, ...(info.nodeId && { nodeId: info.nodeId }) }
+  return { sessionId: info.session.id, jobId: crypto.randomUUID(), command, project: info.session.project, ...(info.nodeId && { nodeId: info.nodeId }) }
 }
 
 function shell(relay: Relay, host: Host) {

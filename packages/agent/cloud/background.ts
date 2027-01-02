@@ -105,7 +105,7 @@ export class Background {
   }
   extension() {
     return defineExtension({ name: 'pi-background-tasks', tools: [
-      defineTool({ name: 'bg_run', description: 'Start a background shell command only on request. Holds the project write lease and one node until finished. Completion notice in this chat.',
+      defineTool({ name: 'bg_run', description: 'Start a background shell command only on request. May queue; holds the project write lease and one node slot while running. Completion notice in this chat.',
         parameters: obj({ command: str(), name: opt(str()) }), executionMode: 'sequential',
         execute: async ({ name, command }) => {
           if (!command.trim() || command.length > 131_072) {return result('Invalid command', true)}

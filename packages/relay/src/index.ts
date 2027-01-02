@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import { compatible, id, parseProfile, pickDevice, Registry } from './registry'
 import type { Device, RecordOfJob } from './registry'
 import { decode, encode, storageId, validCommandEnvironment } from './wire'
-import type { Call, Entry, Job, MachineMessage, Rejection, RelayMessage, RunInput, Upload, Volume, PiMount } from './wire'
+import type { Call, Entry, Job, MachineMessage, Metrics, Rejection, RelayMessage, RunInput, Selection, TaskUsage, Upload, Volume, PiMount } from './wire'
 
 interface Workspace {
   checkout(jobId: string): Promise<{ version: number; files: Array<Entry> }>
@@ -23,7 +23,7 @@ interface Env {
   WORKSPACES: { getByName(project: string): Workspace }
   COMPUTER?: { getByName(name: string): { commandEnvironment(): Promise<Record<string, string>>; piMount(): Promise<PiMount | undefined> } }
 }
-type Connection = { nodeId: string; nonce: string; ready: boolean; manifest?: boolean; batch?: boolean; project?: string; token?: string }
+type Connection = { metrics?: Omit<Metrics, 'tasks'> & { at: number }; nodeId: string; nonce: string; ready: boolean; manifest?: boolean; batch?: boolean; project?: string; token?: string }
 type PendingVolume = { id: string; resolve: (data: Uint8Array) => void; reject: (error: Error) => void }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -43,6 +43,7 @@ function attachment(ws: WebSocket): Connection {
 }
 function isMessage(value: unknown): value is MachineMessage {
   if (!value || typeof value !== 'object' || !('type' in value)) { return false }
+  if (value.type === 'metrics') { return 'sample' in value }
   if (value.type === 'hello') { return 'profile' in value }
   if (value.type === 'volumeResult') { return 'id' in value && typeof value.id === 'string' }
   return 'jobId' in value && typeof value.jobId === 'string' && 'seq' in value && Number.isSafeInteger(value.seq)
@@ -57,6 +58,7 @@ const reasons = {
 
 export class RelayDO extends DurableObject<Env> {
   readonly #db = new Registry(this.ctx.storage.kv)
+  readonly #samples = new Map<string, TaskUsage & { at: number }>()
   readonly #volumes = new Map<string, PendingVolume>()
   readonly #inFlight = new Map<string, Promise<void>>()
 
@@ -83,12 +85,34 @@ export class RelayDO extends DurableObject<Env> {
       const selection = body && typeof body === 'object' && !Array.isArray(body) && this.#db.select(body)
       return selection ? json({ selection }) : error('Invalid or incompatible selection', 400)
     }
+    if (path === '/api/nodes/activity' && method === 'GET') {
+      const session = url.searchParams.get('session')
+      if (!session || !id(session)) { return error('Invalid session', 400) }
+      const running = this.#db.running()
+      const queue = this.#db.queue().map(key => this.#db.require(key))
+      const jobs = [...running, ...queue].flatMap(record => {
+        if (record.sessionId !== session) { return [] }
+        const { jobId, nodeId, state } = record.job
+        const node = this.#db.device(nodeId)
+        const ws = node && this.#online(node)
+        const metrics = ws && attachment(ws).metrics
+        const task = this.#samples.get(jobId)
+        const waiting = queue.filter(r => r.job.nodeId === nodeId)
+        return { jobId, state, node: node?.profile?.name, online: !!ws, slots: node?.profile?.slots ?? 1,
+          running: running.filter(r => r.job.nodeId === nodeId).length, position: waiting.indexOf(record) + 1,
+          task: ws && task && Date.now() - task.at < 8000 ? task : undefined,
+          metrics: metrics && Date.now() - metrics.at < 8000 ? metrics : undefined }
+      })
+      return json({ jobs })
+    }
     if (path === '/api/nodes' && method === 'GET') {
       const project = url.searchParams.get('project') ?? undefined
       if (project !== undefined && !id(project)) { return error('Invalid project', 400) }
+      const running = this.#db.running()
       const nodes = this.#db.devices().map((device) => ({
         id: device.id, name: 'Node', platform: '', arch: '', gpu: false, environment: false, piHome: false, storage: [], ...device.profile,
-        online: !!this.#online(device), lastSeen: this.#seen(device), busy: this.#busy(device.id),
+        online: !!this.#online(device), lastSeen: this.#seen(device), busy: this.#busy(device.id, running),
+        running: running.filter(r => r.job.nodeId === device.id).length,
       }))
       return json({ nodes, selection: this.#db.selection(project), jobs: this.#db.list(project) })
     }
@@ -161,7 +185,18 @@ export class RelayDO extends DurableObject<Env> {
   #online(device: Device): WebSocket | undefined {
     if (Date.now() - this.#seen(device) < 70_000) { return this.#socket(device) }
   }
-  #busy(nodeId: string): boolean { return !!this.#db.active(nodeId) || this.#volumes.has(nodeId) }
+  #busy(nodeId: string, running = this.#db.running()): boolean { return running.some(r => r.job.nodeId === nodeId) || this.#volumes.has(nodeId) }
+
+  #slot(device: Device, project: string, needs: Pick<Selection, 'gpu' | 'storage'>, running: Array<RecordOfJob>): number | undefined {
+    if (this.#volumes.has(device.id) || running.some(r => r.job.project === project)) { return }
+    const local = running.filter(r => r.job.nodeId === device.id)
+    const slots = device.profile?.slots ?? 1
+    // A legacy receipt has no resource list. Keep that job exclusive until it finishes.
+    if (local.length >= slots || local.some(r => !r.storage || (needs.gpu && r.gpu) || r.storage.some(key => needs.storage.includes(key)))) { return }
+    for (let slot = 0; slot < slots; slot++) {
+      if (!local.some(r => (r.slot ?? 0) === slot)) { return slot }
+    }
+  }
 
   async #revoke(nodeId: string): Promise<void> {
     const device = this.#db.device(nodeId)
@@ -170,14 +205,16 @@ export class RelayDO extends DurableObject<Env> {
     this.ctx.storage.kv.delete(`node:${nodeId}`)
     this.#volumes.get(nodeId)?.reject(new Error('Node revoked'))
     for (const ws of this.ctx.getWebSockets(nodeId)) { ws.close(4003, 'Revoked') }
-    const record = this.#db.active(nodeId)
-    if (record && !record.committing) { await this.#interrupt(record, 'Node revoked') }
+    for (const key of this.#db.ongoing()) {
+      const record = this.#db.require(key)
+      if (record.job.nodeId === nodeId && !record.committing) { await this.#interrupt(record, 'Node revoked') }
+    }
   }
 
   async start(input: RunInput): Promise<Job | Rejection> {
     const { jobId, project, command, nodeId, gpu } = input
     if (!id(jobId) || !id(project) || !command || typeof command !== 'string' || command.length > 131_072
-      || (nodeId !== undefined && !id(nodeId)) || (gpu !== undefined && typeof gpu !== 'boolean')) {
+      || (input.sessionId !== undefined && !id(input.sessionId)) || (nodeId !== undefined && !id(nodeId)) || (gpu !== undefined && typeof gpu !== 'boolean')) {
       return { rejected: 'invalid-input' }
     }
     const fingerprint = await digest(JSON.stringify([project, command, nodeId, gpu]))
@@ -188,6 +225,40 @@ export class RelayDO extends DurableObject<Env> {
     }
     const prior = receipt()
     if (prior) { return prior }
+    const resources = await this.#resources()
+    const concurrent = receipt()
+    if (concurrent) { return concurrent }
+    if ('rejected' in resources) { return resources }
+    const { piHome, environment } = resources
+    const defaults = this.#db.selection(project)
+    if (defaults.storage.length && nodeId && nodeId !== defaults.nodeId) { return { rejected: 'storage' } }
+    const selection = { ...defaults, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu, environment: !!environment, piHome: !!piHome }
+    const running = this.#db.running()
+    const devices = this.#db.devices()
+    const online = (item: Device) => !!this.#online(item)
+    const available = pickDevice(devices, selection, { online, busy: item => this.#slot(item, project, selection, running) === undefined })
+    const device = 'rejected' in available && available.rejected === 'busy'
+      ? pickDevice(devices, selection, { online, busy: () => false }) : available
+    if ('rejected' in device) { return device }
+    const now = Date.now()
+    const job: Job = { jobId, project, nodeId: device.id, state: 'starting', createdAt: now, updatedAt: now, exitCode: null }
+    const record: RecordOfJob = { job, fingerprint, seq: 0, renewed: now, sessionId: input.sessionId, gpu: selection.gpu, storage: selection.storage }
+    const queue = this.#db.queue()
+    const slot = this.#slot(device, project, selection, running)
+    if (slot === undefined || queue.some(key => this.#db.require(key).job.project === project)) {
+      if (queue.length >= 64) { return { rejected: 'busy' } }
+      job.state = 'queued'
+      this.#db.enqueue(record, command)
+      await this.#schedule()
+      return job
+    }
+    record.slot = slot
+    this.#db.reserve(record)
+    await this.#launch(record, command, resources)
+    return this.#db.require(jobId).job
+  }
+
+  async #resources(): Promise<{ environment?: Record<string, string>; piHome?: PiMount } | Rejection> {
     let piHome: PiMount | undefined
     let environment: Record<string, string> | undefined
     if (this.env.COMPUTER !== undefined) {
@@ -199,34 +270,59 @@ export class RelayDO extends DurableObject<Env> {
         homeLoaded = true
         saved = await computer.commandEnvironment()
       } catch { /* never forward RPC details */ }
-      // Another start may have reserved this ID during the RPC.
-      const concurrent = receipt()
-      if (concurrent) { return concurrent }
       if (!homeLoaded) { return { rejected: 'home-unavailable' } }
       if (!validCommandEnvironment(saved)) { return { rejected: 'environment-unavailable' } }
       if (Object.keys(saved).length) { environment = saved }
     }
-    const defaults = this.#db.selection(project)
-    if (defaults.storage.length && nodeId && nodeId !== defaults.nodeId) { return { rejected: 'storage' } }
-    const selection = { ...defaults, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu, environment: !!environment, piHome: !!piHome }
-    const device = pickDevice(this.#db.devices(), selection, {
-      online: item => !!this.#online(item), busy: item => this.#busy(item.id),
-    })
-    if ('rejected' in device) { return device }
-    const now = Date.now()
-    const job: Job = { jobId, project, nodeId: device.id, state: 'starting', createdAt: now, updatedAt: now, exitCode: null }
-    const record: RecordOfJob = { job, fingerprint, seq: 0, renewed: now }
-    const connection = this.#online(device)
-    if (!connection) { return { rejected: 'offline' } }
-    const info = attachment(connection)
-    const base = info.project === project ? info.token : undefined
-    this.#db.reserve(record)
-    await this.#schedule()
+    return { environment, piHome }
+  }
+
+  // Reserve synchronously before any RPC. Skip blocked projects, not earlier jobs of the same project.
+  #drain(): void {
+    const queue = this.#db.queue()
+    if (!queue.length) { return }
+    const running = this.#db.running()
+    const seen = new Set<string>()
+    for (const key of queue) {
+      const record = this.#db.require(key)
+      const { project, nodeId } = record.job
+      if (seen.has(project)) { continue }
+      seen.add(project)
+      const device = this.#db.device(nodeId)
+      if (!device || !this.#online(device)) { continue }
+      const slot = this.#slot(device, project, { gpu: !!record.gpu, storage: record.storage ?? [] }, running)
+      if (slot === undefined) { continue }
+      const command = this.#db.dequeue(key)
+      record.job.state = 'starting'
+      record.renewed = Date.now()
+      record.slot = slot
+      this.#db.reserve(record)
+      running.push(record)
+      this.ctx.waitUntil(this.#launch(record, command))
+    }
+  }
+
+  async #launch(record: RecordOfJob, command: string, ready?: { environment?: Record<string, string>; piHome?: PiMount }): Promise<void> {
+    const { project, jobId, nodeId } = record.job
     const workspace = this.env.WORKSPACES.getByName(project)
     try {
-      const delta = info.manifest ? await workspace.checkoutDelta(jobId, base) : undefined
+      await this.#schedule()
+      // Never persist the owner's environment or Home files in the queue.
+      const resources = ready ?? await this.#resources()
+      if ('rejected' in resources) { throw new Error('Resources unavailable') }
+      const { piHome, environment } = resources
+      const selection = { nodeId, gpu: !!record.gpu, storage: record.storage ?? [], environment: !!environment, piHome: !!piHome }
+      const device = this.#db.device(nodeId)
+      const connection = device && this.#online(device)
+      if (!connection || (record.slot ?? 0) >= (device.profile?.slots ?? 1) || this.#db.get(jobId)?.job.state !== 'starting') {
+        throw new Error('Checkout cancelled')
+      }
+      const info = attachment(connection)
+      const base = info.project === project ? info.token : undefined
+      // Only slot zero advances the connection's single delta manifest.
+      const delta = info.manifest && !record.slot ? await workspace.checkoutDelta(jobId, base) : undefined
       const { files, version } = delta ?? await workspace.checkout(jobId)
-      const current = this.#db.active(device.id)
+      const current = this.#db.active(device.id, record.slot)
       const connected = this.#db.device(device.id)
       const ws = connected && this.#online(connected)
       if (current?.job.jobId !== jobId || current.job.state !== 'starting' || !ws || connected.connection !== info.nonce || !compatible(connected, selection)) {
@@ -237,12 +333,11 @@ export class RelayDO extends DurableObject<Env> {
       this.#db.update(current)
       // Persist the assignment before the only launch. A later connection may resume, never launch.
       const manifest = delta && { token: delta.token, base, removed: delta.removed }
-      send(ws, { type: 'launch', jobId, project, files, manifest, batch: info.batch, command, gpu: selection.gpu, storage: selection.storage, environment, piHome })
-      if (manifest) { ws.serializeAttachment({ ...info, project, token: manifest.token }) }
+      send(ws, { type: 'launch', slot: record.slot, jobId, project, files, manifest, batch: info.batch, command, gpu: selection.gpu, storage: selection.storage, environment, piHome })
+      if (manifest) { ws.serializeAttachment({ ...attachment(ws), project, token: manifest.token }) }
     } catch {
       await this.#interrupt(record, 'Workspace busy or unavailable, or node disconnected during checkout')
     }
-    return this.#db.require(jobId).job
   }
 
   // Reading the receipt and subscribing to its completion must be atomic. A
@@ -251,12 +346,13 @@ export class RelayDO extends DurableObject<Env> {
     const record = this.#db.get(jobId)
     if (!record) { return null }
     const { job } = record
-    const watching = this.env.RUNTIMES && ['starting', 'running', 'stopping'].includes(job.state) ? watcher : undefined
+    const watching = this.env.RUNTIMES && ['queued', 'starting', 'running', 'stopping'].includes(job.state) ? watcher : undefined
     if (watching) { this.#db.watch(record, watching) }
     return { ...job, output: this.#db.output(jobId), ...(watching && { watching: true }) }
   }
 
   #ended(job: Job, watcher?: string): void {
+    this.#samples.delete(job.jobId)
     if (!watcher || !this.env.RUNTIMES) { return }
     const runtime = this.env.RUNTIMES.getByName(watcher)
     this.ctx.waitUntil(runtime.jobEnded(job.jobId).catch(() => {}))
@@ -266,7 +362,7 @@ export class RelayDO extends DurableObject<Env> {
     const started = await this.start(input)
     if ('rejected' in started) { throw new Error(`Command rejected: ${started.rejected}`) }
     let job = started
-    while (job.state === 'starting' || job.state === 'running' || job.state === 'stopping') {
+    while (job.state === 'queued' || job.state === 'starting' || job.state === 'running' || job.state === 'stopping') {
       await new Promise<void>((resolve) => { setTimeout(resolve, 500) })
       job = this.#db.require(job.jobId).job
     }
@@ -276,8 +372,8 @@ export class RelayDO extends DurableObject<Env> {
 
   async stop(jobId: string): Promise<void> {
     const record = this.#db.get(jobId)
-    if (!record || record.committing || !['starting', 'running', 'stopping'].includes(record.job.state)) { return }
-    if (record.job.state === 'starting') {
+    if (!record || record.committing || !['queued', 'starting', 'running', 'stopping'].includes(record.job.state)) { return }
+    if (record.job.state === 'queued' || record.job.state === 'starting') {
       record.job.state = 'stopping'
       await this.#interrupt(record, reasons.stopped)
       return
@@ -293,9 +389,11 @@ export class RelayDO extends DurableObject<Env> {
 
   async #interrupt(record: RecordOfJob, reason: string): Promise<void> {
     const { job } = record
+    const queued = this.#db.get(job.jobId)?.job.state === 'queued'
     const watcher = this.#db.end(record, job.state === 'stopping' && reason === reasons.stopped ? 'stopped' : 'interrupted', reason)
     this.#ended(job, watcher)
-    await this.env.WORKSPACES.getByName(job.project).abort(job.jobId).catch(() => {})
+    if (!queued) { await this.env.WORKSPACES.getByName(job.project).abort(job.jobId).catch(() => {}) }
+    this.#drain()
   }
 
   async #schedule(): Promise<void> {
@@ -306,6 +404,11 @@ export class RelayDO extends DurableObject<Env> {
     for (const key of this.#db.ongoing()) {
       const record = this.#db.require(key)
       const device = this.#db.device(record.job.nodeId)
+      if (record.job.state === 'queued') {
+        // Queued jobs have no lease. Only expire them after their device has gone away.
+        if (!device || Date.now() - this.#seen(device) > 150_000) { await this.#interrupt(record, 'Queued node unavailable') }
+        continue
+      }
       const late = Date.now() - record.renewed > 150_000
       if (late || (!device && !record.committing)) {
         if (device) { this.#socket(device)?.close(4002, 'Lease expired') }
@@ -313,13 +416,13 @@ export class RelayDO extends DurableObject<Env> {
       } else if (device && this.#online(device) && record.job.state === 'running' && !record.committing) {
         try {
           await this.env.WORKSPACES.getByName(record.job.project).renew(key)
-          const current = this.#db.active(device.id)
+          const current = this.#db.active(device.id, record.slot)
           if (current?.job.jobId === key) {
             current.renewed = Date.now()
             this.#db.update(current)
           }
         } catch {
-          const current = this.#db.active(device.id)
+          const current = this.#db.active(device.id, record.slot)
           if (current?.job.jobId === key && !current.committing) {
             const connected = this.#db.device(device.id)
             if (connected) { this.#socket(connected)?.close(4002, 'Lease lost') }
@@ -328,6 +431,7 @@ export class RelayDO extends DurableObject<Env> {
         }
       }
     }
+    this.#drain()
     if (this.#db.ongoing().length) { await this.ctx.storage.setAlarm(Date.now() + 45_000) }
   }
 
@@ -336,7 +440,7 @@ export class RelayDO extends DurableObject<Env> {
     const device = this.#db.device(nodeId)
     const ws = device && this.#online(device)
     if (!ws || !device.profile?.storage.some((s) => s.id === storage && s.kind === 'volume')
-      || this.#volumes.has(nodeId) || (op !== 'read' && this.#db.active(nodeId))) {
+      || this.#volumes.has(nodeId) || (op !== 'read' && this.#busy(nodeId))) {
       throw new Error('Volume not available; check node connection and active job')
     }
     if (!id(project) || !storageId(storage) || !path || !['read', 'write', 'delete'].includes(op)
@@ -353,6 +457,7 @@ export class RelayDO extends DurableObject<Env> {
     } finally {
       if (timer !== undefined) { clearTimeout(timer) }
       this.#volumes.delete(nodeId)
+      this.#drain()
     }
   }
 
@@ -377,19 +482,37 @@ export class RelayDO extends DurableObject<Env> {
     const info = attachment(ws)
     const device = this.#db.device(info.nodeId)
     if (!device || device.connection !== info.nonce) { ws.close(4001, 'Superseded'); return }
-    const record = this.#db.active(device.id)
     if (message.type === 'hello' && !info.ready) {
       device.profile = parseProfile(message.profile)
       device.seen = Date.now()
       this.#db.save(device)
       ws.serializeAttachment({ ...info, ready: true, manifest: message.manifest === true, batch: message.batch === true })
-      const active = record?.version === undefined ? null : {
-        jobId: record.job.jobId, seq: record.seq, stopping: record.job.state === 'stopping',
-      }
-      send(ws, { type: 'welcome', active })
+      const assignments = this.#db.running().filter(r => r.job.nodeId === device.id && r.version !== undefined)
+        .map(r => ({ slot: r.slot ?? 0, jobId: r.job.jobId, seq: r.seq, stopping: r.job.state === 'stopping' }))
+      send(ws, { type: 'welcome', active: assignments.find(a => !a.slot) ?? null, assignments })
+      this.#drain()
       return
     }
     if (!info.ready || message.type === 'hello') { throw new Error('Not ready') }
+    if (message.type === 'metrics') {
+      const { cpu, used, total } = message.sample
+      if (Number.isFinite(cpu) && cpu >= 0 && cpu <= 100 && Number.isSafeInteger(used) && Number.isSafeInteger(total)
+        && total > 0 && used >= 0 && used <= total) {
+        const at = Date.now()
+        ws.serializeAttachment({ ...info, metrics: { at, cpu, used, total } })
+        const tasks = message.sample.tasks
+        if (!Array.isArray(tasks) || tasks.length > (device.profile?.slots ?? 1)) { return }
+        for (const task of tasks) {
+          if (!task || !id(task.jobId) || !Number.isFinite(task.cpu) || task.cpu < 0 || task.cpu > 1_000_000
+            || !Number.isSafeInteger(task.used) || task.used < 0) { continue }
+          const record = this.#db.get(task.jobId)
+          if (record?.job.nodeId === device.id && record.job.state === 'running') {
+            this.#samples.set(task.jobId, { at, cpu: task.cpu, used: task.used })
+          }
+        }
+      }
+      return
+    }
     if (message.type === 'volumeResult') {
       const pending = this.#volumes.get(device.id)
       if (pending && pending.id === message.id) {
@@ -399,8 +522,10 @@ export class RelayDO extends DurableObject<Env> {
       return
     }
     const { jobId, seq } = message
+    const record = this.#db.get(jobId)
     const reply = { type: 'reply', jobId, seq } as const
-    if (record?.version === undefined || record.job.jobId !== jobId || record.committing) {
+    if (record?.version === undefined || record.job.nodeId !== device.id || record.committing
+      || (record.job.state !== 'running' && record.job.state !== 'stopping')) {
       send(ws, { ...reply, error: 'Not assigned' })
       return
     }
@@ -462,11 +587,12 @@ export class RelayDO extends DurableObject<Env> {
         await workspace.commit(jobId, version, message.changes, message.removed)
         const watcher = this.#db.end(record, message.exitCode === 0 ? 'succeeded' : 'failed', undefined, message.exitCode)
         this.#ended(job, watcher)
+        this.#drain()
         return
       }
       default: throw new Error('Unknown operation')
     }
-    const current = this.#db.active(job.nodeId)
+    const current = this.#db.active(job.nodeId, record.slot)
     if (current?.job.jobId === jobId && current.seq !== seq) {
       current.seq = seq
       this.#db.update(current)

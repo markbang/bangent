@@ -4,6 +4,7 @@ import { validCommandEnvironment } from '../../relay/src/wire'
 import { credentials, hash, savePrivate } from './config'
 import type { ExecutorMode } from './config'
 import { redact } from './redact'
+import { journalName } from './runner'
 import type { Executor, Task } from './runner'
 
 const tailSize = 65_536
@@ -34,7 +35,7 @@ export abstract class Supervisor implements Executor {
 
   protected exists(name: string): Promise<boolean> { return Bun.file(join(this.home, name, 'status.json')).exists() }
 
-  async start({ name, mounts, environment = {} }: Task): Promise<void> {
+  async start({ slot = 0, name, mounts, environment = {} }: Task): Promise<void> {
     const dir = join(this.home, name)
     await mkdir(dir, { mode: 0o700 })
     if (this.mode === 'host') {
@@ -49,7 +50,7 @@ export abstract class Supervisor implements Executor {
     const docker = this.mode === 'docker' ? { DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, DOCKER_TLS, DOCKER_TLS_VERIFY, DOCKER_CERT_PATH, XDG_RUNTIME_DIR } : {}
     const worker = Bun.spawn([process.execPath, ...entry, '--supervise', name], {
       cwd: this.home, detached: true, stdio: ['pipe', 'ignore', 'ignore'],
-      env: { HOME, USER, LOGNAME, LANG, LC_ALL, PATH, TMPDIR, SHELL, BANGENT_NODE_HOME: this.home, ...docker },
+      env: { HOME, USER, LOGNAME, LANG, LC_ALL, PATH, TMPDIR, SHELL, BANGENT_NODE_HOME: this.home, BANGENT_NODE_SLOT: String(slot), ...docker },
     })
     try {
       await worker.stdin.write(JSON.stringify(environment))
@@ -110,7 +111,7 @@ type Start = (job: JobContext) => {
 export async function supervise(home: string, name: string, start: Record<ExecutorMode, Start>): Promise<void> {
   const { executor } = await credentials(home)
   if (!/^bangent-[a-f0-9-]{36}$/.test(name)) { throw new Error('Invalid job') }
-  const job: unknown = JSON.parse(await readFile(join(home, 'active.json'), 'utf8'))
+  const job: unknown = JSON.parse(await readFile(join(home, journalName(Number(Bun.env.BANGENT_NODE_SLOT ?? 0))), 'utf8'))
   if (!job || typeof job !== 'object' || !('name' in job) || job.name !== name || !('executor' in job) || job.executor !== executor
     || !('project' in job) || typeof job.project !== 'string') { throw new Error('No matching job') }
   const dir = join(home, name)
@@ -123,6 +124,7 @@ export async function supervise(home: string, name: string, start: Record<Execut
     const environment: unknown = JSON.parse(await Bun.stdin.text())
     if (!validCommandEnvironment(environment) || !await leased()) { return }
     const { child, stop } = start[executor]({ dir, root, name, environment })
+    if (executor === 'host') { await writeFile(join(dir, 'pgid'), String(child.pid), { flag: 'wx' }).catch(() => {}) }
     let lostOutput = false
     const drained = capture(child.stdout, current, Object.values(environment)).catch(() => { lostOutput = true })
     let completed = false

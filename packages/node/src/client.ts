@@ -1,4 +1,5 @@
-import { encode } from '../../relay/src/wire'
+import { Monitor } from './metrics'
+import { encode, maxSlots } from '../../relay/src/wire'
 import type { Call, Entry, Launch, MachineMessage, Operation, Profile, RelayMessage } from '../../relay/src/wire'
 import type { Credentials } from './config'
 import { detach } from './runner'
@@ -11,6 +12,8 @@ function isMessage(message: unknown): message is RelayMessage {
 
 type Pending = { call: Call; resolve: (data?: string) => void; reject: (err: Error) => void }
 type LocalJob = {
+  runner: Runner
+  slot: number
   jobId: string
   seq: number
   stop: AbortController
@@ -21,7 +24,8 @@ type LocalJob = {
 export class NodeClient {
   #socket?: WebSocket
   #ready = false
-  #active?: LocalJob
+  readonly #active = new Map<number, LocalJob>()
+  #metrics = false
   #manifest?: { project: string; token: string; files: Array<Entry> }
   #fatal = false
   #events = Promise.resolve()
@@ -53,6 +57,20 @@ export class NodeClient {
     let lastPong = Date.now()
     return new Promise<boolean>((resolve) => {
       const close = () => { ws.close(1000) }
+      let monitor: Monitor | undefined
+      let sampling = false
+      const sample = async () => {
+        if (sampling || !this.#metrics || !this.#ready) { return }
+        if (!this.#active.size) { monitor = undefined; return }
+        sampling = true
+        try {
+          monitor ??= new Monitor()
+          const tasks = Array.from(this.#active.values()).flatMap(job => job.runner.monitored ?? [])
+          const sample = await monitor.sample(tasks, this.profile.executor === 'docker')
+          if (sample && this.#socket === ws) { this.#send({ type: 'metrics', sample }) }
+        } finally { sampling = false }
+      }
+      const accounting = setInterval(() => { void sample().catch(() => {}) }, 2000)
       const timer = setInterval(() => {
         if (Date.now() - lastPong > 50_000) { close() }
         else if (ws.readyState === WebSocket.OPEN) { ws.send('ping') }
@@ -73,6 +91,7 @@ export class NodeClient {
       ws.onerror = close
       ws.onclose = (event) => {
         clearInterval(timer)
+        clearInterval(accounting)
         signal.removeEventListener('abort', close)
         if (event.code === 4001 || event.code === 4003) { this.#fatal = true }
         this.#socket = undefined
@@ -89,18 +108,22 @@ export class NodeClient {
   }
 
   async #release(leaveRunning: boolean): Promise<void> {
-    const job = this.#active
+    await Promise.all(Array.from({ length: maxSlots }, (_, slot) => this.#releaseSlot(slot, leaveRunning)))
+  }
+
+  async #releaseSlot(slot: number, leaveRunning = false): Promise<void> {
+    const job = this.#active.get(slot)
     if (job) {
-      this.#active = undefined
+      this.#active.delete(slot)
       job.stop.abort(leaveRunning ? detach : undefined)
       job.pending?.reject(new Error('Job detached'))
       await job.done
     }
-    if (!leaveRunning) { await this.runner.clean() }
+    if (!leaveRunning) { await this.runner.forSlot(slot).clean() }
   }
 
   #exchange(job: LocalJob, operation: Operation): Promise<string | undefined> {
-    if (this.#active !== job || (job.stop.signal.aborted && operation.type !== 'fail')) {
+    if (this.#active.get(job.slot) !== job || (job.stop.signal.aborted && operation.type !== 'fail')) {
       return Promise.reject(new Error('Job ended'))
     }
     const call = { ...operation, jobId: job.jobId, seq: ++job.seq }
@@ -110,12 +133,12 @@ export class NodeClient {
     })
   }
 
-  #start(jobId: string, seq: number, stopping: boolean, launch?: Launch): void {
-    const job: LocalJob = { jobId, seq, stop: new AbortController(), done: Promise.resolve() }
-    this.#active = job
+  #start(slot: number, jobId: string, seq: number, stopping: boolean, launch?: Launch): void {
+    const job: LocalJob = { runner: this.runner.forSlot(slot), slot, jobId, seq, stop: new AbortController(), done: Promise.resolve() }
+    this.#active.set(slot, job)
     if (stopping) { job.stop.abort() }
-    job.done = this.runner.execute(jobId, launch, (op) => this.#exchange(job, op), job.stop.signal)
-      .finally(() => { if (job === this.#active) { this.#active = undefined } })
+    job.done = job.runner.execute(jobId, launch, (op) => this.#exchange(job, op), job.stop.signal)
+      .finally(() => { if (job === this.#active.get(slot)) { this.#active.delete(slot) } })
   }
 
   #stop(job: LocalJob): void {
@@ -142,36 +165,45 @@ export class NodeClient {
   }
 
   async #receive(message: RelayMessage): Promise<void> {
-    const job = this.#active
     if (message.type === 'welcome') {
       this.#ready = true
-      const active = message.active
-      if (!active) { await this.#release(false); return }
-      if (active.jobId === job?.jobId) {
-        if (active.stopping && job.pending?.call.type !== 'fail') { this.#stop(job) }
-        else if (job.pending) { this.#send(job.pending.call) }
-      } else {
-        if (job) { await this.#release(false) }
-        this.#start(active.jobId, active.seq, active.stopping)
-      }
+      this.#metrics = message.assignments !== undefined
+      const assignments = message.assignments ?? (message.active ? [message.active] : [])
+      // Reconcile all receipts, including slots removed by a local config change.
+      await Promise.all(Array.from({ length: maxSlots }, async (_, slot) => {
+        const active = assignments.find(a => (a.slot ?? 0) === slot)
+        const job = this.#active.get(slot)
+        if (!active) { await this.#releaseSlot(slot); return }
+        if (active.jobId === job?.jobId) {
+          if (active.stopping && job.pending?.call.type !== 'fail') { this.#stop(job) }
+          else if (job.pending) { this.#send(job.pending.call) }
+        } else {
+          if (job) { await this.#releaseSlot(slot) }
+          this.#start(slot, active.jobId, active.seq, active.stopping)
+        }
+      }))
       return
     }
     if (!this.#ready) { throw new Error('Not ready') }
     if (message.type === 'launch') {
+      const slot = message.slot ?? 0
+      if (!Number.isInteger(slot) || slot < 0 || slot >= (this.profile.slots ?? 1)) { throw new Error('Invalid slot') }
+      const job = this.#active.get(slot)
       if (job?.jobId === message.jobId) { return }
-      if (job) { await this.#release(false) }
-      this.#start(message.jobId, 0, false, this.#expand(message))
+      if (job) { await this.#releaseSlot(slot) }
+      this.#start(slot, message.jobId, 0, false, this.#expand(message))
       return
     }
     if (message.type === 'volume') {
       try {
-        if ((job && message.request.op !== 'read') || message.request.nodeId !== this.auth.nodeId) { throw new Error('Node busy') }
+        if ((this.#active.size && message.request.op !== 'read') || message.request.nodeId !== this.auth.nodeId) { throw new Error('Node busy') }
         const bytes = await this.runner.storage.transfer(message.request)
         this.#send({ type: 'volumeResult', id: message.id, data: encode(bytes) })
       } catch { this.#send({ type: 'volumeResult', id: message.id, error: 'Volume request failed' }) }
       return
     }
-    if (!job || job.jobId !== message.jobId) { return }
+    const job = Array.from(this.#active.values()).find(item => item.jobId === message.jobId)
+    if (!job) { return }
     if (message.type === 'stop') { this.#stop(job); return }
     const pending = job.pending
     if (pending?.call.seq !== message.seq) { return }
