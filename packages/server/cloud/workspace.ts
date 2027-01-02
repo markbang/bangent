@@ -14,6 +14,29 @@ export const chunkSize = 1024 * 1024
 export const maxFileSize = 16 * chunkSize
 const leaseTime = 5 * 60_000
 const homeBatch = 16
+
+// Keep small project blobs in the manifest transaction. Larger commits spill to
+// the same recoverable orphan queue used for asynchronous object storage.
+class LocalWrites {
+  private remaining = 4 * chunkSize
+  private blobs = new Map<string, Uint8Array>()
+
+  add(hash: string, data: Uint8Array) {
+    if (this.blobs.has(hash)) {return true}
+    if (data.length > this.remaining) {return false}
+    this.remaining -= data.length
+    this.blobs.set(hash, data)
+    return true
+  }
+
+  publish(sql: SqlStorage) {
+    for (const [hash, data] of this.blobs) {
+      sql.exec("DELETE FROM retired WHERE hash=? AND kind='cloud'", hash)
+      sql.exec('INSERT OR IGNORE INTO local_blobs VALUES(?,?)', hash, data)
+    }
+  }
+}
+
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
 type FileRow = { path: string; hash: string; size: number; executable: number }
 type Placement = { kind: string | null; node: string | null; storage: string | null }
@@ -118,13 +141,13 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private async writeCloud(hash: string, data: Uint8Array) {
-    // Never publish a Home change after a failed R2 write. Keep the small local copy for
-    // temporary bucket failures and Workers predating the Home storage policy.
+    // Home is published only after R2 succeeds. Keep small files local too so
+    // loading instructions and skills does not need a bucket GET per file.
     if (this.home || data.length > inline) {
       await this.putObject(hash, data)
     }
     if (data.length <= inline) {
-      await this.legacy.fs.writeFile(`/${hash}`, data)
+      this.sql.exec('INSERT OR REPLACE INTO local_blobs VALUES(?,?)', hash, data)
     }
   }
 
@@ -150,7 +173,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     return head.version
   }
 
-  private async store(hash: string, data: Uint8Array) {
+  private async store(hash: string, data: Uint8Array, local: LocalWrites) {
     if (data.length > maxFileSize || (await digest(data)) !== hash) {
       throw new Error('File is too large or digest mismatch')
     }
@@ -158,6 +181,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       return
     }
     const previous = this.location(hash)
+    if (!this.home && data.length <= inline && previous.kind === 'cloud' && local.add(hash, data)) {return}
     if (previous.kind !== 'cloud') {
       this.sql.exec('INSERT OR REPLACE INTO retired VALUES (?,?,?,?,?)', hash, data.length, ...keys(previous))
       this.sql.exec('DELETE FROM placements WHERE hash=?', hash)
@@ -570,7 +594,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     return bytes
   }
 
-  private publish(job: string, base: number, changed: Array<Entry>, removed: Array<string>, source: string) {
+  private publish(job: string, base: number, changed: Array<Entry>, removed: Array<string>, source: string, local?: LocalWrites) {
     const changes: Array<Change> = []
     const version = this.ctx.storage.transactionSync(() => {
       this.assertWriter(job, base)
@@ -624,6 +648,7 @@ export class WorkspaceDO extends DurableObject<Env> {
           source,
         )
       }
+      local?.publish(this.sql)
       delta.apply(this.sql)
       advance(this.sql, base, changes)
       this.sql.exec('INSERT INTO revisions VALUES(?,?,?,?,?)', next, job, changed.length, removed.length, Date.now())
@@ -644,11 +669,12 @@ export class WorkspaceDO extends DurableObject<Env> {
       return done.version
     }
     this.assertWriter(jobId, version)
+    const local = new LocalWrites()
     for (const file of changes) {
       this.assertWriter(jobId, version)
-      await this.store(file.hash, this.staged(file))
+      await this.store(file.hash, this.staged(file), local)
     }
-    return this.publish(jobId, version, changes, removed, jobId.split('/')[0])
+    return this.publish(jobId, version, changes, removed, jobId.split('/')[0], local)
   }
 
   async write(path: string, data: Uint8Array, sessionId: string, expectedHash?: string, executable?: boolean) {
@@ -663,13 +689,15 @@ export class WorkspaceDO extends DurableObject<Env> {
     const version = this.acquire(id)
     try {
       const hash = await digest(data)
-      await this.store(hash, data)
+      const local = new LocalWrites()
+      await this.store(hash, data, local)
       this.publish(
         id,
         version,
         [{ path, hash, size: data.length, executable: executable ?? !!current?.executable }],
         [],
         sessionId,
+        local,
       )
     } finally {
       this.abort(id)
@@ -795,6 +823,16 @@ export class WorkspaceDO extends DurableObject<Env> {
       }
       if (!this.sql.exec('SELECT 1 FROM manifest WHERE hash=? LIMIT 1', hash).toArray().length) {
         const place = this.location(hash)
+        if (!this.home && place.kind === 'cloud' && size <= inline) {
+          // Local deletion needs no second queue: keep the unused marker until
+          // both the compact blob and any pre-upgrade copy are gone.
+          await this.ctx.blockConcurrencyWhile(async () => {
+            await this.discard(hash, size, place)
+            this.sql.exec('DELETE FROM placements WHERE hash=?', hash)
+            this.sql.exec('DELETE FROM unused WHERE hash=?', hash)
+          })
+          continue
+        }
         this.sql.exec('INSERT OR REPLACE INTO retired VALUES (?,?,?,?,?)', hash, size, ...keys(place))
         this.sql.exec('DELETE FROM placements WHERE hash=?', hash)
       }
