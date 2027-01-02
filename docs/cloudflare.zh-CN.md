@@ -80,7 +80,12 @@ bun x --no-install wrangler secret put BANGENT_SETUP_TOKEN
 | `BANGENT_S3_URL`、`BANGENT_S3_REGION`、`BANGENT_S3_KEY`、`BANGENT_S3_SECRET` | HTTPS 桶根地址（不带凭据、查询或重定向）和 SigV4 凭据。只授予该桶 `bangent/` 前缀的读、写、删除权限。 |
 | `BANGENT_MEMORY_SUMMARIES` | 设置为 `off` 可关闭新的模型记忆摘要；不会清除已存记忆，也不关闭近期摘录。默认空闲约 90 秒后生成，每项目每天最多 12 次尝试（UTC）。 |
 
-Workers Paid 的月费不是费用上限。分别查看应用「用量」中的模型用量估算、「设备与存储」中的项目和附件字节数、Cloudflare 控制台中的 Worker CPU、Durable Objects 请求/时长/SQLite 读写及 R2 容量和操作。为账号设置预算提醒；模型服务、外部 S3 和自有设备另计。空闲节点使用 WebSocket 休眠，打开的 SSE、活跃任务、轮询和大规模同步仍可能计费。先用小项目实测。[Workers](https://developers.cloudflare.com/workers/platform/pricing/) · [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) · [R2](https://developers.cloudflare.com/r2/pricing/)
+Workers Paid 的月费不是费用上限。分别查看应用「用量」中的模型用量估算、「设备与存储」中的项目和附件字节数、Cloudflare 控制台中的 Worker CPU、Durable Objects 请求/时长/SQLite 读写及 R2 容量和操作。为账号设置预算提醒；模型服务、外部 S3 和自有设备另计。[Workers](https://developers.cloudflare.com/workers/platform/pricing/) · [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) · [R2](https://developers.cloudflare.com/r2/pricing/)
+
+- **会话**：可见标签页保持实时连接。切到后台会断开会话和列表两条连接、暂停读取用量，不会停止任务。返回时按游标补齐事件，无法续接时重新读取视图。等待回答时不轮询。定时任务、通知和正在执行的工作仍可唤醒 Worker。
+- **设备**：空闲连接使用 WebSocket 休眠。节点推送输出和完成状态，回调丢失时由恢复闹钟核对任务回执。升级 Worker 并使用 `bangent-node` 0.4.0 及以上版本后，同一项目的连续命令可仅传输文件清单的变动部分。旧节点、重连和大范围变更会使用完整清单。文件完整性校验始终执行。
+
+`bun run cloud:test` 用一万条会话和一万个文件测量本地 SQLite 读写，并非线上账单。首次升级需建立索引和计数。冷启动加载会话、读取完整清单及搜索文件内容的成本仍取决于数据量。
 
 ## 备份与恢复
 

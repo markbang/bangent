@@ -3,14 +3,14 @@ import type { Models } from '@earendil-works/pi-ai'
 import { arr, obj, opt, str } from '@earendil-works/pi-schema'
 import { modelKey } from '@bangent/protocol'
 import type { ModelRef } from '@bangent/protocol'
-import { Answer, commandFor, finished, result } from './tools'
+import { Answer, commandFor, finished, jobRecoveryMs, result } from './tools'
 import type { Env, SessionContext } from './contracts'
 import { sha256 } from './contracts'
 import { tokens } from './transcript'
 
 type Job = {
   id: string; name: string; kind: 'shell' | 'delegate' | 'fusion'; state: string; created: number
-  delivered?: boolean; output?: string; exitCode?: number | null
+  delivered?: boolean; watching?: boolean; output?: string; exitCode?: number | null
 }
 type Host = { info(): SessionContext; arm(): Promise<void>; model(): Promise<ModelRef>; notify(job: Job): Promise<void> }
 const key = (id: string) => `task:${id}`
@@ -45,16 +45,17 @@ export class Background {
   private async refresh(job: Job): Promise<Job> {
     if (finished(job.state)) {return job}
     if (job.kind !== 'shell') {return this.active.has(job.id) ? job : { ...job, state: 'interrupted' }}
-    const current = await this.relay.status(job.id)
+    const current = await this.relay.status(job.id, this.host.info().session.id)
     if (!current) {return { ...job, state: 'interrupted' }}
-    return { ...job, state: current.state, exitCode: current.exitCode, output: current.output.slice(-32_000) }
+    return { ...job, state: current.state, exitCode: current.exitCode, output: current.output.slice(-32_000), watching: current.watching }
   }
-  async poll(idle: boolean) {
+  async owns(id: string) {return !!(await this.ctx.storage.get<Job>(key(id)))}
+  async poll() {
     this.due = Infinity
     for (const job of (await this.jobs()).values()) {
       if (job.delivered) {continue}
       const updated = await this.refresh(job).catch(() => undefined)
-      if (!updated || !finished(updated.state) || !idle) {await this.schedule(5000); continue}
+      if (!updated || !finished(updated.state)) {await this.schedule(updated?.watching ? jobRecoveryMs : 5000); continue}
       await this.host.notify(updated)
       await this.ctx.storage.put(key(updated.id), { ...updated, delivered: true })
     }

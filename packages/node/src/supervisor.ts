@@ -60,15 +60,18 @@ export abstract class Supervisor implements Executor {
   async follow(name: string, output: (text: string) => Promise<void>, signal: AbortSignal): Promise<number> {
     const dir = join(this.home, name)
     let length = 0
+    let nextOutput = 0
     let renewed = 0
     for (;;) {
       signal.throwIfAborted()
       const current = await status(dir)
       const delta = current.length - length
-      if (delta > 0) {
+      // Flush the first and final chunks immediately; coalesce noisy progress.
+      if (delta > 0 && (current.exit !== undefined || Date.now() >= nextOutput)) {
         if (delta > current.tail.length) { await output('[earlier output omitted]\n') }
         await output(current.tail.slice(-delta))
         length = current.length
+        nextOutput = Date.now() + 1000
       }
       if (typeof current.exit === 'number') { return current.exit }
       if (current.exit === null || Date.now() - current.at > heartbeatMs) { throw new Error('Job interrupted') }

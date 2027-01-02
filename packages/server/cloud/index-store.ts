@@ -24,6 +24,7 @@ export type Chat = {
   shared: number
   running: number
   waiting: number
+  scheduled: number
   prompted: number
   result: string | null
   outcome: SessionResult['outcome'] | null
@@ -68,6 +69,30 @@ function entry(row: Chat): SessionListEntry {
   }
 }
 
+// A chat belongs to one project bucket, the global archive (''), or neither.
+// Maintain membership in SQLite so imports, undo and old Worker writes count too.
+function installRail(sql: SqlStorage) {
+  const add = `INSERT INTO chat_counts SELECT CASE WHEN NEW.archived THEN '' ELSE NEW.project END,1
+    WHERE NEW.deleted IS NULL ON CONFLICT(bucket) DO UPDATE SET n=n+1;`
+  const remove = `UPDATE chat_counts SET n=n-1 WHERE OLD.deleted IS NULL AND bucket=CASE WHEN OLD.archived THEN '' ELSE OLD.project END;`
+  sql.exec(`CREATE INDEX IF NOT EXISTS chat_page ON chats(deleted,archived,updated DESC,created DESC,id DESC);
+    CREATE INDEX IF NOT EXISTS project_page ON chats(project,deleted,archived,updated DESC,created DESC,id DESC);
+    CREATE INDEX IF NOT EXISTS workbench ON chats(updated DESC) WHERE shared=0 AND deleted IS NULL AND archived=0 AND (waiting=1 OR scheduled=1);
+    DROP INDEX IF EXISTS rail;
+    DROP INDEX IF EXISTS by_project;
+    CREATE TABLE IF NOT EXISTS chat_counts(bucket TEXT PRIMARY KEY,n INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS chat_add AFTER INSERT ON chats BEGIN ${add} END;
+    CREATE TRIGGER IF NOT EXISTS chat_remove AFTER DELETE ON chats BEGIN ${remove} END;
+    CREATE TRIGGER IF NOT EXISTS chat_move AFTER UPDATE OF deleted,project,archived ON chats
+      WHEN OLD.deleted IS NOT NEW.deleted OR OLD.project<>NEW.project OR OLD.archived<>NEW.archived
+      BEGIN ${remove} ${add} END;`)
+  if (!sql.exec("SELECT 1 FROM chat_counts WHERE bucket=''").toArray().length) {
+    sql.exec(`INSERT OR REPLACE INTO chat_counts SELECT CASE WHEN archived THEN '' ELSE project END AS bucket,count(*)
+      FROM chats WHERE deleted IS NULL GROUP BY bucket;
+      INSERT OR IGNORE INTO chat_counts VALUES('',0)`)
+  }
+}
+
 export class Index {
   private readonly listeners = new Set<(id: string) => void>()
   constructor(readonly sql: SqlStorage) {
@@ -78,16 +103,23 @@ export class Index {
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT UNIQUE);
       CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,project TEXT,title TEXT,manual INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,shared INTEGER DEFAULT 0,
         running INTEGER DEFAULT 0,waiting INTEGER DEFAULT 0,scheduled INTEGER DEFAULT 0,prompted INTEGER DEFAULT 0,result TEXT,outcome TEXT,created INTEGER,updated INTEGER,deleted INTEGER);
-      CREATE INDEX IF NOT EXISTS rail ON chats(deleted,updated DESC,created DESC,id DESC);
-      CREATE INDEX IF NOT EXISTS by_project ON chats(project);
       CREATE TABLE IF NOT EXISTS briefs(project TEXT PRIMARY KEY,revision TEXT,body TEXT);
       CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY,project TEXT,text TEXT);
+      CREATE INDEX IF NOT EXISTS project_defaults ON preferences(project);
       CREATE TABLE IF NOT EXISTS memories(seq INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT UNIQUE,excerpt TEXT,at INTEGER,note TEXT,due INTEGER);
       CREATE INDEX IF NOT EXISTS by_due ON memories(due);
       CREATE TABLE IF NOT EXISTS memory_budget(project TEXT PRIMARY KEY,day TEXT,calls INTEGER);
       CREATE TABLE IF NOT EXISTS skip_memory(source TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS notices(chat TEXT PRIMARY KEY,result TEXT,due INTEGER,expires INTEGER);
       CREATE TABLE IF NOT EXISTS usage(id TEXT,session TEXT,project TEXT,at INTEGER,provider TEXT,model TEXT,input INTEGER,output INTEGER,cacheRead INTEGER,cacheWrite INTEGER,cost REAL,PRIMARY KEY(session,id))`)
+    installRail(this.sql)
+    // Older Workers don't write scope. Backfill their rows on first open after
+    // an upgrade or rollback, and keep checking visibility against the chat.
+    if (!sql.exec('SELECT * FROM memories LIMIT 0').columnNames.includes('scope')) {
+      sql.exec('ALTER TABLE memories ADD COLUMN scope TEXT')
+    }
+    sql.exec(`CREATE INDEX IF NOT EXISTS project_memory ON memories(scope,at DESC,seq DESC);
+      UPDATE memories SET scope=(SELECT project FROM chats WHERE id=source) WHERE scope IS NULL`)
     if (!this.sql.exec('SELECT 1 FROM projects LIMIT 1').toArray().length) {
       const { id } = this.createProject('Home')
       this.sql.exec('INSERT INTO pi_scope(id,home) VALUES(?,1)', id)
@@ -98,7 +130,8 @@ export class Index {
     return this.sql.exec<Project>("SELECT id,name,'/projects/' || name AS path FROM projects ORDER BY rowid").toArray()
   }
   project(id?: string) {
-    const item = id === undefined ? this.projects()[0] : this.projects().find((p) => p.id === id)
+    const select = "SELECT id,name,'/projects/' || name AS path FROM projects"
+    const item = (id === undefined ? this.sql.exec<Project>(`${select} ORDER BY rowid LIMIT 1`) : this.sql.exec<Project>(`${select} WHERE id=?`, id)).toArray()[0]
     if (!item) {
       throw new ApiError(400, 'invalid-project', 'Choose a current project.')
     }
@@ -145,32 +178,38 @@ export class Index {
   update(id: string, patch: Update) {
     const row = this.chat(id)
     const title = !row.manual && patch.title ? scrub(patch.title).slice(0, 200) : row.title
+    const scheduled = Number(patch.scheduled ?? row.scheduled)
+    const waiting = Number(patch.waiting ?? row.waiting)
+    const prompted = Number(patch.hasMessages ?? row.prompted)
+    if (patch.running && row.running && !patch.result && !row.result && title === row.title &&
+        scheduled === row.scheduled && waiting === row.waiting && prompted === row.prompted) {
+      return
+    }
     this.sql.exec(
-      'UPDATE chats SET title=?,running=?,prompted=?,waiting=?,result=?,outcome=?,updated=? WHERE id=?',
+      'UPDATE chats SET title=?,running=?,prompted=?,waiting=?,scheduled=?,result=?,outcome=?,updated=? WHERE id=?',
       title,
       Number(patch.running ?? row.running),
-      Number(patch.hasMessages ?? row.prompted),
-      Number(patch.waiting ?? row.waiting),
+      prompted,
+      waiting,
+      scheduled,
       patch.result?.id ?? (patch.running ? null : row.result),
       patch.result?.outcome ?? (patch.running ? null : row.outcome),
       Date.now(),
       id,
     )
-    if (patch.scheduled !== undefined) {
-      this.sql.exec('UPDATE chats SET scheduled=? WHERE id=?', Number(patch.scheduled), id)
-    }
     if (patch.running === false) {
       const skip = this.sql.exec('DELETE FROM skip_memory WHERE source=?', id).rowsWritten
       if (!skip && patch.excerpt && !row.shared && !row.archived) {
         this.sql.exec(
-          'INSERT OR REPLACE INTO memories(source,excerpt,at,due) VALUES(?,?,?,?)',
+          'INSERT OR REPLACE INTO memories(scope,source,excerpt,at,due) VALUES(?,?,?,?,?)',
+          row.project,
           id,
           scrub(patch.excerpt).slice(0, 1500),
           Date.now(),
           Date.now() + 90_000,
         )
         this.sql.exec(
-          `DELETE FROM memories WHERE source IN (SELECT source FROM memories JOIN chats ON id=source WHERE project=? ORDER BY at DESC,seq DESC LIMIT -1 OFFSET 50)`,
+          `DELETE FROM memories WHERE seq IN (SELECT seq FROM memories WHERE scope=? ORDER BY at DESC,seq DESC LIMIT -1 OFFSET 50)`,
           row.project,
         )
       }
@@ -211,18 +250,15 @@ export class Index {
       .toArray()
     const last = rows[limit - 1]
     const counts = Object.fromEntries(
-      this.sql
-        .exec<{ project: string; n: number }>(
-          'SELECT project,count(*) n FROM chats WHERE deleted IS NULL AND archived=0 GROUP BY project',
-        )
-        .toArray()
-        .map((r) => [r.project, r.n]),
+      this.sql.exec<{ bucket: string; n: number }>('SELECT bucket,n FROM chat_counts WHERE n>0').toArray().map((r) => [r.bucket, r.n]),
     )
+    const archivedCount = counts[''] ?? 0
+    delete counts['']
     return {
       sessions: rows.slice(0, limit).map(entry),
       counts,
       nextCursor: rows.length > limit ? `${last.updated}:${last.created}:${last.id}` : null,
-      archivedCount: this.sql.exec<{ n: number }>('SELECT count(*) n FROM chats WHERE deleted IS NULL AND archived=1').one().n,
+      archivedCount,
     }
   }
   stream(c: Context<AuthEnv>) {
@@ -326,8 +362,8 @@ export class Index {
   sources(project: string, except = '') {
     return this.sql
       .exec<{ source: string; excerpt: string; at: number; title: string; note: string | null }>(
-        `SELECT source,excerpt,at,title,note FROM memories JOIN chats ON source=id
-      WHERE project=? AND deleted IS NULL AND shared=0 AND archived=0 AND id!=? ORDER BY at DESC,seq DESC LIMIT 50`,
+        `SELECT source,excerpt,at,title,note FROM memories CROSS JOIN chats ON source=id AND project=scope
+      WHERE scope=? AND deleted IS NULL AND shared=0 AND archived=0 AND id!=? ORDER BY at DESC,seq DESC LIMIT 50`,
         project,
         except,
       )

@@ -46,8 +46,10 @@ export function changedPreview({ cwd, base, messages }: PreviewSession, path: st
 export class FileIndex {
   private readonly known = new Map<string, boolean>()
   private readonly queued = new Set<string>()
+  private readonly pending = new Set<string>()
   private readonly listeners = new Set<() => void>()
   private scheduled = false
+  private paused = false
 
   constructor(private readonly check: (paths: Array<string>) => Promise<Array<string>>) {}
 
@@ -60,8 +62,13 @@ export class FileIndex {
     return this.known.get(path)
   }
 
+  setPaused(paused: boolean) {
+    this.paused = paused
+    if (!paused && this.queued.size) {this.schedule()}
+  }
+
   ask(path: string): void {
-    if (this.known.has(path) || this.queued.has(path)) {return}
+    if (this.known.has(path) || this.queued.has(path) || this.pending.has(path)) {return}
     this.queued.add(path)
     this.schedule()
   }
@@ -71,6 +78,7 @@ export class FileIndex {
     for (const [path, exists] of this.known) {
       if (!exists) {this.queued.add(path)}
     }
+    for (const path of this.pending) {this.queued.add(path)}
     if (this.queued.size) {this.schedule()}
   }
 
@@ -79,8 +87,12 @@ export class FileIndex {
     this.scheduled = true
     queueMicrotask(() => {
       this.scheduled = false
-      const paths = [...this.queued]
-      this.queued.clear()
+      if (this.paused) {return}
+      const paths = [...this.queued].filter(path => !this.pending.has(path))
+      for (const path of paths) {
+        this.queued.delete(path)
+        this.pending.add(path)
+      }
       for (let start = 0; start < paths.length; start += maxFileChecks) {void this.flush(paths.slice(start, start + maxFileChecks))}
     })
   }
@@ -92,6 +104,11 @@ export class FileIndex {
     } catch (error) {
       warn('Checking mentioned files failed', error)
       return
+    } finally {
+      for (const path of paths) {
+        this.pending.delete(path)
+        if (this.queued.has(path)) {this.schedule()}
+      }
     }
     let changed = false
     for (const path of paths) {

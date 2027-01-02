@@ -1,7 +1,8 @@
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import type { Message } from '@earendil-works/pi-ai'
-import { CompactionEntry, defineDoc, defineEntry } from '@earendil-works/pi-durable'
-import type { Conversation, EntryRecord, EntryDraft } from '@earendil-works/pi-durable';
+import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
+import { CompactionEntry, ROOT_CONVERSATION_ID, defineDoc, defineEntry } from '@earendil-works/pi-durable'
+import type { Conversation, EntryRecord, EntryDraft, Storage } from '@earendil-works/pi-durable';
 import type { AgentMessage, AssistantMessage, BashExecutionMessage, PromptAnswer, SharedSession, SessionStats, TokenTotals } from '@bangent/protocol'
 import type { Editor } from './commands'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
@@ -93,7 +94,35 @@ export class Transcript {
   readonly branch: Array<SessionEntry> = []
   readonly stats: SessionStats = { cost: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
   private originals = new Map<string, string>()
+  private measured?: { length: number; tokens: number }
   answer?: ReturnType<typeof branchAnswer>
+
+  // Pi owns heads, edits and tool ordering. Serve its bounded scans from the immutable
+  // root entries we already display; unknown cursors and not-yet-projected commits use SQLite.
+  cacheEntries(storage: Storage) {
+    const scan = storage.scanEntries.bind(storage)
+    const { entries } = this
+    storage.scanEntries = async (query, limit, cursor, ctx) => {
+      const { conversationId, minEntryId = 0, maxEntryId, order } = query
+      if (conversationId !== ROOT_CONVERSATION_ID || order === 'ascending' || maxEntryId === undefined ||
+          maxEntryId > (entries.at(-1)?.id ?? -1) || cursor && typeof cursor.transcript !== 'number') {
+        return scan(query, limit, cursor, ctx)
+      }
+      const end = typeof cursor?.transcript === 'number' ? cursor.transcript : entries.findLastIndex(row => row.id <= maxEntryId) + 1
+      const items: Array<EntryRecord> = []
+      let i = end - 1
+      while (i >= 0 && entries[i].id >= minEntryId && items.length < limit) {items.push(entries[i--])}
+      return i >= 0 && entries[i].id >= minEntryId ? { items, next: { transcript: i + 1 } } : { items }
+    }
+  }
+
+  async contextTokens(root: Conversation) {
+    const length = this.entries.length
+    if (this.measured?.length === length) {return this.measured.tokens}
+    const { tokens } = estimateContextTokens((await root.context(context)).messages.map(withUsage))
+    if (length === this.entries.length) {this.measured = { length, tokens }}
+    return tokens
+  }
 
   originalReply(id: string) {
     if (this.messages.some(message => message.role === 'assistant' && message.originalReplyId === id)) {return this.originals.get(id)}
@@ -102,7 +131,7 @@ export class Transcript {
   async load(root: Conversation) {
     let cursor
     do {
-      const page = await root.entries({ order: 'ascending' }, 100, cursor, context)
+      const page = await root.entries({ order: 'ascending' }, 256, cursor, context)
       for (const entry of page.items) {this.append(entry)}
       cursor = page.next
     } while (cursor)

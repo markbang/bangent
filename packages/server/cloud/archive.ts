@@ -151,7 +151,8 @@ export function archiveRoutes(app: Hono<AuthEnv>, env: Env, index: Index, upload
       }
       if (typeof excerpt === 'string' && !archived) {
         sql.exec(
-          'INSERT OR REPLACE INTO memories(source,excerpt,at,note) VALUES(?,?,?,?)',
+          'INSERT OR REPLACE INTO memories(scope,source,excerpt,at,note) VALUES(?,?,?,?,?)',
+          project,
           id,
           scrub(excerpt).slice(0, 1500),
           updated,

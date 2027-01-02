@@ -36,6 +36,8 @@ export class WorkspaceFixture extends DurableObject<Env> {
   #version = 0
   #reads = 0
   #writes = 0
+  #deltas = 0
+  #snapshot?: { token: string; files: Map<string, Entry> }
   #cold?: VolumeRequest
 
   async seed(data: string, cold?: VolumeRequest): Promise<void> {
@@ -45,7 +47,17 @@ export class WorkspaceFixture extends DurableObject<Env> {
     this.#cold = cold
     this.#version++
   }
-  stats() { return { reads: this.#reads, stages: this.#writes, lease: this.#lease, files: [...this.#files.values()] } }
+  stats() { return { reads: this.#reads, stages: this.#writes, deltas: this.#deltas, lease: this.#lease, files: [...this.#files.values()] } }
+  checkoutDelta(key: string, since?: string) {
+    const snapshot = this.#snapshot
+    const { version, files } = this.checkout(key)
+    const token = crypto.randomUUID()
+    this.#snapshot = { token, files: new Map(this.#files) }
+    if (!snapshot || since !== snapshot.token) { return { version, files, token } }
+    this.#deltas++
+    return { version, token, files: files.filter(file => snapshot.files.get(file.path) !== file),
+      removed: [...snapshot.files.keys()].filter(path => !this.#files.has(path)) }
+  }
   checkout(key: string) {
     if (this.#lease && this.#lease !== key) { throw new Error('Busy') }
     this.#lease = key

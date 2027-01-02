@@ -27,7 +27,7 @@ export type SessionContext = {
 export type Computer = {
   changeDefault(id: string, change: ChangeProjectDefault): Promise<void>
   saveBrief(id: string, previous: string, body: string): Promise<void>
-  context(id: string, question?: string): Promise<SessionContext>
+  context(id: string, question?: string, currentProject?: string): Promise<SessionContext | Pick<SessionContext, 'session' | 'providerRevision'>>
   customProviders?(): Promise<{ revision: string; providers: Array<CustomProvider>; overrides?: ModelTunings }>
   digest?(sessionId: string, since: number): Promise<Array<{ id: string; title: string; excerpt: string; at: number }>>
   updateSession(id: string, patch: {
@@ -48,7 +48,7 @@ export type Command = { project: string; jobId: string; command: string; nodeId?
 type Job = { state: 'starting' | 'running' | 'stopping' | 'succeeded' | 'failed' | 'stopped' | 'interrupted'; exitCode: number | null; error?: string }
 export type Relay = {
   start(input: Command): Promise<Job>
-  status(jobId: string): Promise<(Job & { output: string }) | null>
+  status(jobId: string, watcher?: string): Promise<(Job & { output: string; watching?: boolean }) | null>
   stop(jobId: string): Promise<void>
 }
 export type Env = Settings & {

@@ -282,7 +282,13 @@ test('one launch across reconnects; incremental checkout, rename/delete, modes a
   await rm(join(work, 'app', 'empty'))
   first.docker.codes.set(first.docker.starts[1].name, 9)
   await env.completed('incremental', 'failed')
-  expect(await env.json('/stats')).toMatchObject({ reads: 1, stages: 4 })
+  await env.json('/start', input('delta'))
+  await eventually(() => first.docker.starts.length === 3)
+  expect(await Bun.file(join(work, 'app', 'empty')).exists()).toBe(false)
+  expect(hash(await readFile(join(work, 'large')))).toBe(hash(data))
+  first.docker.codes.set(first.docker.starts[2].name, 0)
+  await env.completed('delta')
+  expect(await env.json('/stats')).toMatchObject({ reads: 1, stages: 4, deltas: 1 })
   const second = await env.machine({ ...defaults, gpu: '0' })
   await env.json('/api/nodes/selection', { nodeId: second.auth.nodeId, gpu: true })
   await env.json('/start', input('switch'))
@@ -323,7 +329,7 @@ test('reopens a detached container; workspace conflict never relaunches or overw
   await env.completed('resume', 'interrupted')
   expect(await env.json('/start', input('resume'))).toMatchObject({ state: 'interrupted' })
   expect(node.docker.starts).toHaveLength(1)
-  expect(await env.json('/stats')).toEqual({ reads: 0, stages: 1, files: [{ path: 'seed', size: 5, hash: hash('newer') }] })
+  expect(await env.json('/stats')).toEqual({ reads: 0, stages: 1, deltas: 0, files: [{ path: 'seed', size: 5, hash: hash('newer') }] })
 }, 20_000)
 
 test('cold files stream through a busy device without being mounted; directory, quota and volume boundaries hold', async () => {

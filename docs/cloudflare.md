@@ -80,7 +80,12 @@ Add settings with `bun x --no-install wrangler secret put NAME`. Keep provider k
 | `BANGENT_S3_URL`, `BANGENT_S3_REGION`, `BANGENT_S3_KEY`, `BANGENT_S3_SECRET` | HTTPS bucket root (no credentials in URL, query or redirects) and SigV4 credentials. Scope read, write and delete to `bangent/` in this bucket. |
 | `BANGENT_MEMORY_SUMMARIES` | `off` disables new model-generated notes, not existing memory or recent excerpts. Default: after about 90 seconds idle, at most 12 attempts per project per UTC day. |
 
-The Workers Paid minimum is not a spending cap. Check estimated model use in Usage, project and attachment bytes in Devices and storage, and Worker CPU, Durable Objects requests/duration/SQLite operations and R2 storage/operations in Cloudflare. Set billing alerts. Model providers, external S3 and devices are separate. Idle nodes use WebSocket hibernation; open SSE streams, active jobs, polling and large syncs can incur charges. Measure with a small project first. [Workers](https://developers.cloudflare.com/workers/platform/pricing/) · [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) · [R2](https://developers.cloudflare.com/r2/pricing/)
+The Workers Paid minimum is not a spending cap. Check estimated model use in Usage, project and attachment bytes in Devices and storage, and Worker CPU, Durable Objects requests/duration/SQLite operations and R2 storage/operations in Cloudflare. Set billing alerts. Model providers, external S3 and devices are separate. [Workers](https://developers.cloudflare.com/workers/platform/pricing/) · [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) · [R2](https://developers.cloudflare.com/r2/pricing/)
+
+- **Chats:** Visible tabs keep live streams open. Hiding a tab closes its chat and list streams and pauses usage reads, not the run. On return the browser catches up from its cursor or reloads the view. Waiting for an answer does not poll. Schedules, notifications and active work can still wake the Worker.
+- **Devices:** Idle connections use WebSocket hibernation. Jobs report output and completion; a recovery alarm checks the receipt if a callback is lost. With an updated Worker and `bangent-node` 0.4.0+, repeat commands in the same project can transfer only manifest changes. Older nodes, reconnects and large changes use a full manifest. File integrity checks still run.
+
+`bun run cloud:test` measures local SQLite reads and writes for 10,000 chats and 10,000 files, not your bill. The first upgrade builds indexes and counters. Cold chat loads, full manifests and content searches still depend on data size.
 
 ## Backup and restore
 

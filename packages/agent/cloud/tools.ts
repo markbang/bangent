@@ -11,6 +11,8 @@ import { github } from './github'
 import { followUpTool } from './schedules'
 import type { Schedules } from './schedules';
 
+export const JobEnded = defineSignal({ name: 'bangent.job-ended', version: 1, schema: bool() })
+export const jobRecoveryMs = 60_000
 export const Answer = defineSignal({ name: 'bangent.answer', version: 1, schema: obj({ value: opt(str()), confirmed: opt(bool()), cancelled: opt(bool()) }) })
 export const result = (text: string, isError = false): ToolExecutionResult => ({ output: [{ type: 'text', text: text.slice(0, 48_000) }], isError })
 export const finished = (state: string) => ['succeeded', 'failed', 'stopped', 'interrupted'].includes(state)
@@ -21,6 +23,7 @@ type Host = {
   answer(): CurrentAnswer | undefined
   facts(): string
   instructions(): string
+  output(jobId: string, output: string): void
   schedules: Schedules
 }
 
@@ -43,12 +46,14 @@ function shell(relay: Relay, host: Host) {
       const input = await api.memo('job', { ...commandFor(host.info(), command), ...(gpu && { gpu }) }, context)
       if (!api.checkpoint) {
         try {await relay.start(input)} catch {return result(unavailable, true)}
+        await api.details({ jobId: input.jobId }, context)
       }
-      const job = await relay.status(input.jobId).catch(() => undefined)
+      const job = await relay.status(input.jobId, host.info().session.id).catch(() => undefined)
       if (job === null) {return result('Remote job disappeared. It was not restarted.', true)}
       if (job && finished(job.state)) {return result(`${job.output}\n[${job.state}, exit ${job.exitCode ?? 'unknown'}]`, job.state !== 'succeeded')}
-      if (job) {await api.details({ jobId: input.jobId, output: job.output.slice(-16_000) }, context)}
-      return { kind: 'sleep', until: api.now() + (job ? 1000 : 5000), checkpoint: input.jobId }
+      if (job) {host.output(input.jobId, job.output)}
+      const retry = job?.watching ? jobRecoveryMs : job ? 1000 : 5000
+      return { kind: 'sleep', until: api.now() + retry, checkpoint: input.jobId, ...(job?.watching && { signals: [JobEnded.key(input.jobId)] }) }
     },
     async cancel(_, api, context) {
       const input = await api.memo<Command>('job', context)

@@ -10,6 +10,7 @@ import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-rest
 import { combineAbortSignals } from './combine-abort-signals'
 import { pagePrefix, readCompactPage } from './reading-position'
 import type { ReadingPage } from './reading-position'
+import { whileVisible } from './while-visible'
 
 export type SessionLoad =
   | { status: 'loading'; restarting?: boolean }
@@ -20,6 +21,7 @@ export type SessionLoad =
       traceEpoch?: string
       resetReading?: true
       view: SessionView
+      usageRevision: number
       connected: boolean
       reconnecting?: true
       restarting: boolean
@@ -70,7 +72,7 @@ export type SessionSyncClient = Pick<typeof api.sessions, 'get' | 'events' | 'hi
 export type PageResult = { kind: 'main' } | { kind: 'restored'; page: ReadingPage } | { kind: 'failed' }
 
 export interface SessionSyncController {
-  start: () => Promise<void>
+  start: (signal?: AbortSignal) => Promise<void>
   restart: () => void
   /** The page before the restored window, if one is passed and starts before the live view, else before the live view. */
   loadEarlier: (revision: string, restored?: ReadingPage) => Promise<PageResult | undefined>
@@ -102,9 +104,8 @@ export function createSessionSync(options: {
   const idleMs = options.idleMs ?? idleRetryMs
   let missing = false
   const live = () => !missing && !readAborted(options.signal) && (options.isLive ? options.isLive() : true)
-  const waiter = createRetryWaiter(options.signal)
-  const wait = options.wait ?? waiter.wait
-  const wake = options.wake ?? waiter.wake
+  let waiter: ReturnType<typeof createRetryWaiter> | undefined
+  const wake = options.wake ?? (() => waiter?.wake())
   const logWarn = options.onWarn ?? warn
 
   let view: SessionView = createSessionView()
@@ -112,6 +113,7 @@ export function createSessionSync(options: {
   let cursor: string | null = null
   let base = 0
   let before: string | null = null
+  let usageRevision = 0
   let connected = false
   let reconnecting = false
   let restarting = false
@@ -133,7 +135,7 @@ export function createSessionSync(options: {
       options.onLoad(restarting ? { status: 'loading', restarting: true } : { status: 'loading' })
       return
     }
-    options.onLoad({ status: 'ready', snapshot, view, connected, restarting, base, before, ...(reconnecting && { reconnecting: true }), ...(traceEpoch !== undefined && { traceEpoch }), ...(resetReading && { resetReading: true }) })
+    options.onLoad({ status: 'ready', snapshot, view, usageRevision, connected, restarting, base, before, ...(reconnecting && { reconnecting: true }), ...(traceEpoch !== undefined && { traceEpoch }), ...(resetReading && { resetReading: true }) })
   }
 
   const schedule = () => {
@@ -153,20 +155,21 @@ export function createSessionSync(options: {
   }
 
   let first = options.first
-  const fetchSnapshot = async () => {
+  const fetchSnapshot = async (signal: AbortSignal) => {
     let next: SessionSnapshot
     const early = first
     first = undefined
     try {
-      next = (early && await early) ?? await client.get(options.sessionId, { compact: true, openUI: 2, folded: true, signal: options.signal })
+      next = (early && await early) ?? await client.get(options.sessionId, { compact: true, openUI: 2, folded: true, signal })
     } catch (error) {
+      if (signal.aborted) {return false}
       if (error instanceof ApiError && (error.status === 404 || (!snapshot && error.status === 400))) {
         markMissing()
         return false
       }
       throw error
     }
-    if (!live()) {return false}
+    if (!live() || signal.aborted) {return false}
     const nextBase = startOf(next.history.before)
     const end = base + messageCount(view.messages)
     // A known revision is append-only. Join only windows that meet; never assign indices across a missing interval.
@@ -186,16 +189,17 @@ export function createSessionSync(options: {
     traceEpoch = next.traceEpoch
     reconnecting = false
     snapshot = next
+    usageRevision++
     cursor = next.cursor
     publish()
     return true
   }
 
-  const follow = async (): Promise<'reset' | 'moved' | 'dropped'> => {
+  const follow = async (foreground: AbortSignal): Promise<'reset' | 'moved' | 'dropped'> => {
     if (cursor === null) {return 'dropped'}
     const controller = new AbortController()
     stream = controller
-    const { signal, dispose } = combineAbortSignals(controller.signal, options.signal)
+    const { signal, dispose } = combineAbortSignals(controller.signal, foreground)
     try {
       for await (const { cursor: next, record } of client.events(options.sessionId, cursor, { compact: true, openUI: 2, signal })) {
         if (readAborted(signal)) {return 'dropped'}
@@ -211,6 +215,9 @@ export function createSessionSync(options: {
           return 'moved'
         }
         if (record.type === 'bangent_messages') {traceEpoch = undefined; return 'reset'}
+        // Count completed work, not text deltas, partial tool output or pages prepended by the reader.
+        if (record.type === 'message_end' || record.type === 'compaction_end' || record.type === 'agent_settled' ||
+            (record.type === 'bangent_host' && record.status === 'exited')) {usageRevision++}
         view = applyRecord(view, record)
         if (next !== undefined) {cursor = next}
         schedule()
@@ -220,7 +227,7 @@ export function createSessionSync(options: {
       if (!controller.signal.aborted) {throw error}
     } finally {
       dispose()
-      stream = undefined
+      if (stream === controller) {stream = undefined}
     }
     return 'dropped'
   }
@@ -273,11 +280,20 @@ export function createSessionSync(options: {
     }, (page) => ({ kind: 'restored', page: { base: restored.base, messages: [...restored.messages, ...page.messages] } }))
   }
 
-  const start = async () => {
-    if (!live()) {return}
-    options.onLoad({ status: 'loading' })
-    let fresh = true
-    while (live()) {
+  const start = async (signal = options.signal) => {
+    const watching = () => live() && !signal.aborted
+    if (!watching()) {return}
+    waiter = createRetryWaiter(signal)
+    const wait = options.wait ?? waiter.wait
+    if (!snapshot) {options.onLoad({ status: 'loading' })}
+    else if (!view.running && cursor !== null) {
+      // The rail may have missed metadata (e.g. archived elsewhere) not present in transcript events.
+      recovering = true
+      cursor = null
+      reconnecting = true
+      publish()
+    }
+    while (watching()) {
       try {
         // An idle stream may resume with only heartbeats. Check unread results and
         // editable answers against a fresh snapshot, keeping the joined window.
@@ -285,12 +301,11 @@ export function createSessionSync(options: {
           recovering = true
           cursor = null
         }
-        if (fresh || cursor === null) {
-          if (!(await fetchSnapshot()) || !live()) {return}
-          fresh = false
+        if (cursor === null) {
+          if (!(await fetchSnapshot(signal)) || !watching()) {return}
         }
-        const ended = await follow()
-        if (ended === 'moved' || !live()) {return}
+        const ended = await follow(signal)
+        if (ended === 'moved' || !watching()) {return}
         connected = false
         reconnecting = snapshot?.cursor !== null
         if (ended === 'reset') {
@@ -301,7 +316,7 @@ export function createSessionSync(options: {
         if (snapshot?.cursor === null) {await wait(idleMs)}
         else {await wait(retryMs)}
       } catch (error) {
-        if (!live()) {return}
+        if (!watching()) {return}
         options.onDisconnect?.()
         if (error instanceof ApiError && error.status === 404) {return markMissing()}
         connected = false
@@ -400,13 +415,10 @@ export function useSession(sessionId: string | undefined, { owner, onMoved, onDe
     loadEarlier.current = controller.loadEarlier
     loadLater.current = controller.loadLater
 
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {controller.wake()}
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('online', onVisible)
-
-    void controller.start()
+    const stop = whileVisible(signal => {
+      window.addEventListener('online', controller.wake, { signal })
+      void controller.start(signal)
+    })
 
     return () => {
       active.current = undefined
@@ -423,11 +435,9 @@ export function useSession(sessionId: string | undefined, { owner, onMoved, onDe
           if (!oldest.done) {history.delete(oldest.value)}
         }
       }
+      stop()
       abort.abort()
       cancelAnimationFrame(frame)
-      controller.wake()
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('online', onVisible)
     }
   }, [visit, memory])
 
