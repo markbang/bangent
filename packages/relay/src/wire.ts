@@ -63,7 +63,7 @@ export type Operation =
   | { type: 'fail'; reason: 'files' | 'storage' | 'sandbox' | 'lost' | 'stopped' }
 export type Call = Operation & { jobId: string; seq: number }
 export type TaskUsage = { cpu: number; used: number }
-export type Metrics = TaskUsage & { total: number; tasks: Array<TaskUsage & { jobId: string }> }
+export type Metrics = TaskUsage & { total: number; cores?: number; tasks: Array<TaskUsage & { jobId: string }> }
 export type Assignment = { slot?: number; jobId: string; seq: number; stopping: boolean }
 export type Telemetry = { type: 'telemetry'; scope: 'node' | 'job'; jobId?: string; values: Record<string, number> }
 export type MachineMessage = Call | Telemetry | { type: 'drain' } | { type: 'metrics'; sample: Metrics } | { type: 'hello'; profile: Profile; manifest?: boolean; batch?: boolean }

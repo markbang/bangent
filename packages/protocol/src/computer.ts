@@ -2,14 +2,14 @@ import type { Project } from './sessions'
 
 export type NodeSummary = {
   id: string; name: string; online: boolean; running: number; queued: number; version?: string
-  metrics?: ResourceSample & { total: number }
+  metrics?: NodeSample
 }
 export type Device = {
   runtime?: {
     version: string; protocol: number; launcher?: string; build: string; channel: string
     capabilities: Record<string, number>
   }
-  metrics?: ResourceSample & { total: number }
+  metrics?: NodeSample
   id: string
   name: string
   platform: string
@@ -49,6 +49,7 @@ export type ComputerInfo = { projects: Array<WorkspaceInfo>; attachments: number
 export type ProjectBrief = { revision: string; body: string }
 
 export type ResourceSample = { at: number; cpu: number; used: number }
+export type NodeSample = ResourceSample & { total: number; cores?: number }
 export type NodeActivity = {
   jobId: string
   state: 'queued' | 'starting' | 'running' | 'stopping'
@@ -57,6 +58,6 @@ export type NodeActivity = {
   slots: number | null
   running: number
   position: number
-  metrics?: ResourceSample & { total: number }
+  metrics?: NodeSample
   task?: ResourceSample
 }

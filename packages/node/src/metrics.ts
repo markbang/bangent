@@ -1,15 +1,32 @@
 import { cpus, freemem, totalmem } from 'node:os'
 import { join } from 'node:path'
+import { linuxResources, quotaPercent } from './cgroup'
 import type { Metrics, TaskUsage } from '../../relay/src/wire'
 
-function cpuTime() {
+async function resources() {
   let idle = 0
   let total = 0
-  for (const { times } of cpus()) {
+  const processors = cpus()
+  for (const { times } of processors) {
     idle += times.idle
     total += times.user + times.nice + times.sys + times.irq + times.idle
   }
-  return { idle, total }
+  const host = { cores: processors.length || 1, total: totalmem() }
+  const linux = process.platform === 'linux' ? await linuxResources(host) : undefined
+  return {
+    idle, total, at: performance.now(), counter: linux?.cpu, cores: linux?.cores ?? host.cores,
+    memory: linux?.memory ?? { total: host.total, used: host.total - freemem() },
+  }
+}
+
+function percent(previous: Awaited<ReturnType<typeof resources>>, current: typeof previous) {
+  if (current.counter || previous.counter) {
+    if (current.counter && previous.counter) { return quotaPercent(previous.counter, current.counter, current.at - previous.at) }
+    return
+  }
+  if (current.total > previous.total) {
+    return 100 * (1 - (current.idle - previous.idle) / (current.total - previous.total))
+  }
 }
 
 async function output(args: Array<string>) {
@@ -63,23 +80,19 @@ async function containers(names: Array<string>) {
 
 export type Monitored = { jobId: string; name: string; dir: string }
 export class Monitor {
-  private previous?: ReturnType<typeof cpuTime>
+  private previous?: Awaited<ReturnType<typeof resources>>
   private groups = new Map<string, { at: number; seconds: number }>()
 
-  async sample(tasks: Array<Monitored>, docker: boolean): Promise<Metrics | undefined> {
-    const current = cpuTime()
+  async sample(tasks: Array<Monitored>, docker: boolean): Promise<(Metrics & { cores: number }) | undefined> {
+    const current = await resources()
     const previous = this.previous
     this.previous = current
-    const cpu = previous && current.total > previous.total ? 100 * (1 - (current.idle - previous.idle) / (current.total - previous.total)) : undefined
-    const total = totalmem()
+    const cpu = previous && percent(previous, current)
     const usageByJob: Metrics['tasks'] = []
-    if (!tasks.length) {
-      this.groups.clear()
-      if (cpu !== undefined) { return { cpu: Math.round(cpu * 10) / 10, total, used: total - freemem(), tasks: [] } }
-      return
-    }
     try {
-      if (docker) {
+      if (!tasks.length) {
+        this.groups.clear()
+      } else if (docker) {
         if (cpu === undefined) { return }
         const stats = await containers(tasks.map(task => task.name))
         for (const task of tasks) {
@@ -103,6 +116,6 @@ export class Monitor {
         }
       }
     } catch { /* Optional accounting must never prevent command execution. */ }
-    if (cpu !== undefined) { return { cpu: Math.round(cpu * 10) / 10, total, used: total - freemem(), tasks: usageByJob } }
+    if (cpu !== undefined) { return { cpu: Math.round(cpu * 10) / 10, cores: current.cores, ...current.memory, tasks: usageByJob } }
   }
 }

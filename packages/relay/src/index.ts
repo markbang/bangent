@@ -42,6 +42,9 @@ function attachment(ws: WebSocket): Connection {
   if (!isConnection(info)) { throw new Error('Invalid connection') }
   return info
 }
+function capacity(cores?: number) {
+  return cores !== undefined && Number.isFinite(cores) && cores > 0 && cores <= 1_000_000 ? { cores } : {}
+}
 function isMessage(value: unknown): value is MachineMessage {
   if (!value || typeof value !== 'object' || !('type' in value)) { return false }
   if (value.type === 'drain') { return true }
@@ -574,7 +577,7 @@ export class RelayDO extends DurableObject<Env> {
       if (scope === 'node' && caps['metrics.system']) {
         const total = values['memory.total_bytes']
         if (cpu <= 100 && Number.isSafeInteger(total) && total > 0 && used <= total) {
-          ws.serializeAttachment({ ...info, metrics: { at, cpu, used, total } })
+          ws.serializeAttachment({ ...info, metrics: { at, cpu, used, total, ...capacity(values['cpu.cores']) } })
         }
       } else if (scope === 'job' && caps['metrics.process'] && jobId && id(jobId) && cpu <= 1_000_000) {
         const record = this.#db.get(jobId)
@@ -587,7 +590,7 @@ export class RelayDO extends DurableObject<Env> {
       if (Number.isFinite(cpu) && cpu >= 0 && cpu <= 100 && Number.isSafeInteger(used) && Number.isSafeInteger(total)
         && total > 0 && used >= 0 && used <= total) {
         const at = Date.now()
-        ws.serializeAttachment({ ...info, metrics: { at, cpu, used, total } })
+        ws.serializeAttachment({ ...info, metrics: { at, cpu, used, total, ...capacity(message.sample.cores) } })
         const tasks = message.sample.tasks
         if (!Array.isArray(tasks) || tasks.length > slotLimit(device.profile?.slots)) { return }
         for (const task of tasks) {
