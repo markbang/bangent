@@ -4,7 +4,7 @@ import type { SessionView } from './session-view'
 import type { CatalogModel } from './settings'
 
 /** A directory a session can work in: the workspace root (`id` `.`) or one of its directories. */
-export type Project = { id: string; name: string; path: string }
+export type Project = { id: string; name: string; path: string; isHome?: boolean }
 
 export type ProjectList = { root: string; projects: Array<Project> }
 

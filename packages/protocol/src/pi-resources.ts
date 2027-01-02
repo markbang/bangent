@@ -5,7 +5,7 @@ export const piAdapters = ['pi-web-access', 'pi-background-tasks', 'billion-cont
 export type PiAdapter = typeof piAdapters[number]
 export type PiSwitches = Partial<Record<PiAdapter, boolean>>
 export type PiScope = {
-  home?: string
+  home: string
   trusted: boolean
   mount: boolean
 }
@@ -25,7 +25,6 @@ export type PiPreferences = PiScope & {
   invalid: boolean
 }
 export type PiChange = { revision: string } & (
-  | { home: string | null }
   | { mount: boolean }
   | { project: string; trusted: boolean }
   | { project?: string; adapter: PiAdapter; enabled: boolean | null; hash: string }

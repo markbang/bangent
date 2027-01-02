@@ -15,6 +15,8 @@ import { streamSSE } from 'hono/streaming'
 import type { AuthEnv } from '../src/auth/http'
 import { digest } from './workspace'
 
+type ProjectRow = Pick<Project, 'id' | 'name' | 'path'>
+
 export type Chat = {
   id: string
   project: string
@@ -94,6 +96,7 @@ function installRail(sql: SqlStorage) {
 }
 
 export class Index {
+  readonly homeId: string
   private readonly listeners = new Set<(id: string) => void>()
   constructor(readonly sql: SqlStorage) {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS settings(id TEXT PRIMARY KEY,value TEXT);
@@ -120,18 +123,22 @@ export class Index {
     }
     sql.exec(`CREATE INDEX IF NOT EXISTS project_memory ON memories(scope,at DESC,seq DESC);
       UPDATE memories SET scope=(SELECT project FROM chats WHERE id=source) WHERE scope IS NULL`)
-    if (!this.sql.exec('SELECT 1 FROM projects LIMIT 1').toArray().length) {
-      const { id } = this.createProject('Home')
-      this.sql.exec('INSERT INTO pi_scope(id,home) VALUES(?,1)', id)
+    // Home is reserved. Repair missing Homes on upgrade without renaming or adopting an unrelated project.
+    this.homeId = sql.exec<{ id: string }>("SELECT id FROM projects WHERE name='Home'").toArray()[0]?.id ?? this.createProject('Home').id
+    // Keep legacy rows consistent for rollback. Never transfer device consent from a different project.
+    if (!sql.exec('SELECT 1 FROM pi_scope WHERE id=? AND home=1', this.homeId).toArray().length) {
+      sql.exec('UPDATE pi_scope SET home=0,mount=0 WHERE home=1')
+      sql.exec('INSERT INTO pi_scope(id,home) VALUES(?,1) ON CONFLICT(id) DO UPDATE SET home=1,mount=0', this.homeId)
+      sql.exec("UPDATE settings SET value=? WHERE id='pi-revision'", crypto.randomUUID())
     }
   }
 
   projects() {
-    return this.sql.exec<Project>("SELECT id,name,'/projects/' || name AS path FROM projects ORDER BY rowid").toArray()
+    return this.sql.exec<ProjectRow>("SELECT id,name,'/projects/' || name AS path FROM projects ORDER BY rowid").toArray()
   }
   project(id?: string) {
     const select = "SELECT id,name,'/projects/' || name AS path FROM projects"
-    const item = (id === undefined ? this.sql.exec<Project>(`${select} ORDER BY rowid LIMIT 1`) : this.sql.exec<Project>(`${select} WHERE id=?`, id)).toArray()[0]
+    const item = (id === undefined ? this.sql.exec<ProjectRow>(`${select} ORDER BY rowid LIMIT 1`) : this.sql.exec<ProjectRow>(`${select} WHERE id=?`, id)).toArray()[0]
     if (!item) {
       throw new ApiError(400, 'invalid-project', 'Choose a current project.')
     }

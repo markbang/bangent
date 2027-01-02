@@ -48,7 +48,6 @@ export function PiSettings() {
     try {
       const saved = await api.settings.changePi(change)
       setState(saved)
-      setProject(saved.project)
       setChanged(true)
       forget('session:')
     } catch {setFailed(true)} finally {setBusy(false)}
@@ -58,8 +57,7 @@ export function PiSettings() {
     <Button onClick={() => {setFailed(false); setState(undefined); setChanged(false); setProject(undefined); setReload(n => n + 1)}}>{t('common.retry')}</Button>
   </div>}
   if (!state || state.project !== project) {return <span role="status">{t('common.loading')}</span>}
-  const { home, revision, hash, trusted } = state
-  const homeName = projects.find(item => item.id === home)?.name
+  const { revision, hash, trusted } = state
   const scope = (id?: string) => projects.find(item => item.id === id)?.path ?? t('pi.global')
   const matches = piAdapters.filter(name => `${name} ${t(`pi.${name}`)}`.toLowerCase().includes(query.trim().toLowerCase()))
   return <div aria-busy={busy} {...props(styles.stack)}>
@@ -69,18 +67,13 @@ export function PiSettings() {
       <CheckItem label={t('pi.trust')} checked={trusted} disabled={busy} lineThrough={false}
         onChange={value => void save({ revision, project, trusted: value })} />
       <p {...props(styles.note)}>{t('pi.projectHint')}</p>
-      <Disclosure trigger={t('pi.binding')}>
-        <p {...props(styles.note)}>{t('pi.bindingHint', { home: homeName ?? '—' })}</p>
-        <CheckItem label={t('pi.useHome')} checked={home === project} disabled={busy} lineThrough={false}
-          onChange={value => void save({ revision, home: value ? project : null })} />
-      </Disclosure>
     </> : <>
-      <p {...props(styles.note)}>{homeName ? t('pi.homeHint', { home: homeName }) : t('pi.noHome')}</p>
-      {home && <Disclosure trigger={t('pi.mount')}>
+      <p {...props(styles.note)}>{t('pi.homeHint')}</p>
+      <Disclosure trigger={t('pi.mount')}>
         <p {...props(styles.note)}>{t('pi.mountHint')}</p>
         <CheckItem label={t('pi.share')} checked={state.mount} disabled={busy} lineThrough={false}
           onChange={mount => void save({ revision, mount })} />
-      </Disclosure>}
+      </Disclosure>
     </>}
     {state.invalid && <p role="alert" {...props(styles.note, styles.error)}>{t('pi.invalid')}</p>}
     <TextInput label={t('pi.search')} value={query} onChange={event => setQuery(event.target.value)} />
@@ -88,7 +81,7 @@ export function PiSettings() {
     {matches.map(adapter => {
       const override = state.switches[adapter]
       const enabled = (project && !trusted ? undefined : override) ?? state.inherited[adapter] ?? false
-      const disabled = busy || state.invalid || (project ? !trusted : !home)
+      const disabled = busy || state.invalid || (!!project && !trusted)
       return <div key={adapter}>
         <div {...props(styles.row)}>
           <CheckItem label={adapter} checked={enabled} disabled={disabled} lineThrough={false} describedBy={`hint-${adapter}`}

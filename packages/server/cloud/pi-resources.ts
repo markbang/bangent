@@ -8,22 +8,22 @@ import { busy, invalid } from './index-store'
 import type { Index } from './index-store'
 
 export function scope(index: Index, project?: string): PiScope {
-  const home = index.sql.exec<{ id: string; mount: number }>('SELECT id,mount FROM pi_scope WHERE home=1').toArray()[0]
+  const { mount } = index.sql.exec<{ mount: number }>('SELECT mount FROM pi_scope WHERE id=?', index.homeId).one()
   const trusted = !!project && !!index.sql.exec('SELECT 1 FROM pi_scope WHERE id=? AND trusted=1', project).toArray().length
-  return { home: home?.id, trusted, mount: !!home?.mount }
+  return { home: index.homeId, trusted, mount: !!mount }
 }
 
 export function piRoutes(app: Hono<AuthEnv>, env: Env, index: Index) {
   const sql = index.sql
   const revision = () => sql.exec<{ value: string }>("SELECT value FROM settings WHERE id='pi-revision'").toArray()[0]?.value ?? ''
-  async function load(id: string | undefined, global: boolean) {
+  async function load(id: string, global: boolean) {
     const path = global ? '.pi/agent/settings.json' : '.pi/settings.json'
-    const ws = id ? env.WORKSPACES.getByName(id) : undefined
-    const snapshot = await ws?.piFiles(global, true)
-    const file = snapshot?.files.find(f => f.path === path)
-    const settings = snapshot?.skipped.includes(path) ? undefined : piConfig(file?.text)
-    return { ws, path, settings, hash: file?.hash ?? '', switches: piSwitches(settings ?? {}, snapshot?.extensions),
-      skipped: snapshot?.skipped ?? [], detected: snapshot?.extensions ?? [] }
+    const ws = env.WORKSPACES.getByName(id)
+    const snapshot = await ws.piFiles(global, true)
+    const file = snapshot.files.find(f => f.path === path)
+    const settings = snapshot.skipped.includes(path) ? undefined : piConfig(file?.text)
+    return { ws, path, settings, hash: file?.hash ?? '', switches: piSwitches(settings ?? {}, snapshot.extensions),
+      skipped: snapshot.skipped, detected: snapshot.extensions }
   }
   async function view(project?: string): Promise<PiPreferences> {
     const state = scope(index, project)
@@ -44,12 +44,8 @@ export function piRoutes(app: Hono<AuthEnv>, env: Env, index: Index) {
     if ('project' in body && typeof body.project !== 'string') {throw invalid('Invalid project scope.')}
     const project = typeof body.project === 'string' ? index.project(body.project).id : undefined
     const state = scope(index, project)
-    if ('home' in body && !project) {
-      const home = typeof body.home === 'string' ? index.project(body.home).id : undefined
-      if (!home && body.home !== null) {throw invalid('Select a Home project.')}
-      sql.exec('UPDATE pi_scope SET home=0,mount=0 WHERE home=1')
-      if (home) {sql.exec('INSERT INTO pi_scope(id,home) VALUES(?,1) ON CONFLICT(id) DO UPDATE SET home=1', home)}
-    } else if (typeof body.mount === 'boolean' && state.home && !project) {
+    if ('home' in body) {throw invalid('Home is the fixed global Pi project.')}
+    if (typeof body.mount === 'boolean' && !project) {
       sql.exec('UPDATE pi_scope SET mount=? WHERE id=?', Number(body.mount), state.home)
     } else if (typeof body.trusted === 'boolean' && project) {
       sql.exec('INSERT INTO pi_scope(id,trusted) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET trusted=excluded.trusted', project, Number(body.trusted))
@@ -57,7 +53,7 @@ export function piRoutes(app: Hono<AuthEnv>, env: Env, index: Index) {
       const name = piAdapters.find(id => id === body.adapter)
       if (!name || project && !state.trusted || body.enabled !== null && typeof body.enabled !== 'boolean') {throw invalid('Select a trusted extension scope.')}
       const { ws, settings, path, hash } = await load(project ?? state.home, !project)
-      if (!ws || !settings) {throw invalid('Check Home and settings.json.')}
+      if (!settings) {throw invalid('Check Home and settings.json.')}
       if (revision() !== body.revision || hash !== body.hash) {throw busy()}
       const current = settings.bangentExtensions
       const flags: JsonObject = piConfig(JSON.stringify(current)) ?? {}

@@ -38,6 +38,8 @@ export class Owner extends meter(ComputerDO) {
     if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name='chats'").toArray().length) {
       sql.exec(
         "CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT UNIQUE); INSERT INTO projects VALUES('p','Project');" +
+        "CREATE TABLE pi_scope(id TEXT PRIMARY KEY,home INTEGER DEFAULT 0,trusted INTEGER DEFAULT 0,mount INTEGER DEFAULT 0);" +
+        "INSERT INTO pi_scope VALUES('p',1,1,1);" +
         "CREATE TABLE chats(id TEXT PRIMARY KEY,project TEXT,title TEXT,manual INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,shared INTEGER DEFAULT 0," +
         "running INTEGER DEFAULT 0,waiting INTEGER DEFAULT 0,scheduled INTEGER DEFAULT 0,prompted INTEGER DEFAULT 0,result TEXT,outcome TEXT,created INTEGER,updated INTEGER,deleted INTEGER);" +
         "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<10000) " +
@@ -112,6 +114,12 @@ await test('Cloud: bounded chat list, event-driven usage, idle dialog and offlin
     return response.json()
   }
   await json('/api/auth/login', { email, password })
+  // Pre-upgrade instance: no Home, another project selected for global files and mirroring.
+  const pi = await json('/api/settings/pi-resources?project=p')
+  assert.equal(pi.trusted, true)
+  assert.equal(pi.mount, false)
+  assert.notEqual(pi.home, 'p')
+  assert.deepEqual((await json('/api/projects')).projects.map(p => p.name), ['Project', 'Home'])
   const cost = () => json('/cost')
   const list = '/api/sessions'
   const chat = `${list}/c2`
@@ -148,6 +156,7 @@ await test('Cloud: bounded chat list, event-driven usage, idle dialog and offlin
   assert.equal(imported.tokens.total, 499 * 210)
   assert.equal(imported.contextUsage.tokens, 210)
   await mf.setOptions(options('2'))
+  assert.equal((await json('/api/settings/pi-resources')).home, pi.home)
   assert.deepEqual(await stats(), imported)
   await cost()
   await json(`${chat}/prompt`, { text: 'tool:ask {"question":"Choose?","options":["one","two"]}' })
