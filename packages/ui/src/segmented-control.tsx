@@ -1,11 +1,12 @@
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import { create, props as stylexProps } from '@stylexjs/stylex'
+import type { ReactNode } from 'react'
 import type { StyleXStyles } from '@stylexjs/stylex'
 import { Icon } from './icons'
 import { focusRing } from './styles'
 import { border, breakpoint, color, pointer, radius, shadow, size, space, type } from './tokens.stylex'
 
-export type SegmentedControlOption = { value: string; label: string }
+export type SegmentedControlOption = { value: string; label: string; preview?: ReactNode }
 
 export interface SegmentedControlProps {
   /** The id of the visible heading that names the control. */
@@ -57,6 +58,8 @@ const styles = create({
     cursor: 'pointer',
     userSelect: 'none',
   },
+  illustrated: { flexDirection: 'column', padding: { default: space.sm, [breakpoint.compact]: space.xs }, gap: space.sm },
+  choice: { display: 'inline-flex', alignItems: 'center', gap: space.xs },
   wrap: { flexWrap: 'wrap' },
   flexible: {
     flexBasis: 'auto',
@@ -100,10 +103,13 @@ export function SegmentedControl({ labelledBy, options, value, onChange, testId,
           key={option.value}
           value={option.value}
           data-value={option.value}
-          {...stylexProps(styles.segment, wrap && styles.flexible, option.value === value ? [styles.selected, wrap && styles.selectedWrapped] : styles.unselected, focusRing.ring)}
+          {...stylexProps(styles.segment, !!option.preview && styles.illustrated, wrap && styles.flexible, option.value === value ? [styles.selected, wrap && styles.selectedWrapped] : styles.unselected, focusRing.ring)}
         >
-          {!wrap && option.value === value && <Icon name="check" tone="inherit" />}
-          {option.label}
+          {option.preview}
+          <span {...stylexProps(styles.choice)}>
+            {!wrap && option.value === value && <Icon name="check" tone="inherit" />}
+            {option.label}
+          </span>
         </Radio>
       ))}
     </RadioGroup>

@@ -1,11 +1,15 @@
-import { Button, Combobox, SegmentedControl, Spinner, TextInput, focusRing } from '@bangent/ui'
+import { Button, Combobox, SegmentedControl, Spinner, TextInput } from '@bangent/ui'
 import type { DiagnosticsReport, PiExtension, SettingsView } from '@bangent/protocol'
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../api'
 import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { Link } from '@tanstack/react-router'
+import { UsageContent } from '../usage/usage-page'
+import { SettingsLayout } from './settings-layout'
+import type { SettingsNavigation } from './settings-layout'
+import { AppearanceSample } from './appearance-sample'
+import { availableSections } from './sections'
 import type { ReactNode } from 'react'
 import { ViewerContext } from '../auth/auth-client'
 import { useSignOut } from '../auth/sign-out'
@@ -22,7 +26,9 @@ import { ProviderSettings } from './provider-settings'
 import { diagnosticsRows, formatCheckedAt } from './diagnostics'
 
 const styles = create({
-  header: { paddingBottom: 0 },
+  account: { justifySelf: 'end' },
+  sample: { maxWidth: '100%' },
+  above: { marginBlockStart: space.xl },
   section: {
     display: 'grid',
     gridTemplateColumns: 'minmax(0, 1fr)',
@@ -124,12 +130,16 @@ function Section({ id, title, hint, preference, children }: { id: string; title:
   )
 }
 
-export function SettingsPage() {
+export function SettingsPage({ onChange, ...navigation }: SettingsNavigation & { onChange?: (view: SettingsView) => void }) {
   const ready = useContext(ViewerContext)?.kind === 'owner'
   const signOut = useSignOut()
   const { locale: resolvedLocale, t, preference: locale, setPreference: setLocale } = useI18n()
   const { preference: theme, setPreference: setTheme } = useTheme()
   const [settings, setSettings] = useState<SettingsView>()
+  const [loadError, setLoadError] = useState<string>()
+  const { location, show } = navigation
+  const computer = settings ? !!settings.computer : loadError ? false : undefined
+  const section = availableSections(computer ?? true).find(item => item.id === location.section)?.id ?? 'general'
   const [mountHome, setMountHome] = useState(false)
   const [homeUnsupported, setHomeUnsupported] = useState(false)
   const modelOptions = (settings?.models ?? []).map((model) => ({ value: `${model.provider}/${model.id}`, label: model.name ?? model.id, detail: model.providerName ?? model.provider }))
@@ -139,7 +149,6 @@ export function SettingsPage() {
   const [modelBusy, setModelBusy] = useState(false)
   const [extensionError, setExtensionError] = useState<string>()
   const [modelError, setModelError] = useState<string>()
-  const [loadError, setLoadError] = useState<string>()
   const [diagnostics, setDiagnostics] = useState<DiagnosticsReport>()
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false)
   const [diagnosticsFailed, setDiagnosticsFailed] = useState(false)
@@ -159,6 +168,7 @@ export function SettingsPage() {
 
   function settingsChanged(view: SettingsView) {
     setSettings(view)
+    onChange?.(view)
     setModelError(undefined)
     setDiagnostics(undefined)
     remember('settings', view)
@@ -202,9 +212,9 @@ export function SettingsPage() {
   const busyLabel = busy === 'install' ? t('settings.installing') : busy === 'remove' ? t('settings.removing') : undefined
 
   const themeOptions = [
-    { value: 'system', label: t('appearance.system') },
-    { value: 'light', label: t('appearance.light') },
-    { value: 'dark', label: t('appearance.dark') },
+    { value: 'system', label: t('appearance.system'), preview: <AppearanceSample mode="system" /> },
+    { value: 'light', label: t('appearance.light'), preview: <AppearanceSample mode="light" /> },
+    { value: 'dark', label: t('appearance.dark'), preview: <AppearanceSample mode="dark" /> },
   ]
   const languageOptions = [
     { value: 'system', label: t('language.system') },
@@ -213,18 +223,11 @@ export function SettingsPage() {
   ]
 
   return (
-    <main data-testid="settings-page" inert={!ready} {...props(page.column, page.document)}>
-      <header {...props(page.header, styles.header)}>
-        <h1 {...props(page.title)}>{t('common.settings')}</h1>
-        <Link to="/" {...props(page.link, focusRing.ring)}>
-          {t('common.backToChat')}
-        </Link>
-        <Button style={styles.secondary} data-testid="sign-out" disabled={!signOut} onClick={signOut}>
-          {t('common.signOut')}
-        </Button>
-      </header>
-
-      <Section preference id="settings-appearance" title={t('appearance.title')}>
+    <SettingsLayout {...navigation} ready={ready} computer={computer}>
+      {!settings && !loadError && section !== 'general' && section !== 'models' && section !== 'diagnostics' && section !== 'usage' && <p role="status">{t('common.loading')}</p>}
+      {loadError && <p role="alert" {...props(styles.error)}>{loadError}</p>}
+      <div hidden={section !== 'general'}>
+      <Section id="settings-appearance" title={t('appearance.title')} hint={t('settings.local')}>
         <SegmentedControl
           labelledBy="settings-appearance"
           options={themeOptions}
@@ -233,7 +236,7 @@ export function SettingsPage() {
             if (isThemePreference(value)) {setTheme(value)}
           }}
           testId="settings-theme"
-          style={styles.control}
+          style={styles.sample}
         />
       </Section>
 
@@ -248,12 +251,25 @@ export function SettingsPage() {
         />
       </Section>
 
-      {settings?.computer && (
-        <Section id="settings-providers" title={t('provider.title')} hint={!settings.models.length ? t('provider.first') : undefined}>
-          <ProviderSettings settings={settings} onChange={settingsChanged} />
-        </Section>
-      )}
+      <Section preference id="settings-account" title={t('settings.account')}>
+        <Button style={[styles.secondary, styles.account]} data-testid="sign-out" disabled={!signOut} onClick={signOut}>
+          {t('common.signOut')}
+        </Button>
+      </Section>
+      </div>
 
+      {settings?.computer && <div hidden={section !== 'providers'}>
+        <div {...props(styles.section)}>
+          {!settings.models.length && <p {...props(styles.help)}>{t('provider.first')}</p>}
+          <ProviderSettings settings={settings} onChange={settingsChanged} />
+        </div>
+      </div>}
+
+      <div hidden={section !== 'models'}>
+      {settings?.computer && !settings.models.length && <div {...props(styles.section)}>
+        <p {...props(styles.help)}>{t('provider.first')}</p>
+        <Button style={styles.control} onClick={() => show({ section: 'providers' })}>{t('provider.add')}</Button>
+      </div>}
       {(!settings?.computer || settings.models.length > 0) && <Section preference id="settings-default-model" title={t('settings.defaultModel')} hint={t('settings.defaultModelHint')}>
         <div aria-busy={!settings && !loadError} {...props(styles.field)}>
           {settings || loadError ? (
@@ -282,7 +298,7 @@ export function SettingsPage() {
               {t('model.loading')}
             </p>
           )}
-          {(loadError ?? modelError) && <p role="alert" {...props(styles.error)}>{loadError ?? modelError}</p>}
+          {modelError && <p role="alert" {...props(styles.error)}>{modelError}</p>}
         </div>
       </Section>}
 
@@ -290,20 +306,27 @@ export function SettingsPage() {
         <ModelSettings key={settings.model} settings={settings} onChange={settingsChanged} />
       )}
 
-      {settings?.computer && (
-        <>
+      </div>
+      {settings?.computer && <>
+        <div hidden={section !== 'extensions'}>
           <Section id="settings-extensions" title={t('settings.extensions')} hint={t('pi.hint')}>
             <PiSettings onMountChange={setMountHome} homeUnsupported={homeUnsupported} />
           </Section>
+        </div>
+        <div hidden={section !== 'environment'}>
           <Section id="settings-environment" title={t('environment.title')} hint={t('environment.hint')}>
             <EnvironmentSettings variables={settings.environment ?? []} onChange={settingsChanged} />
           </Section>
-          <Section id="settings-computer" title={t('computer.title')}>
-            <ComputerSettings needsEnvironment={!!settings.environment?.length} needsHome={mountHome} onHomeUnsupported={setHomeUnsupported} />
-          </Section>
-        </>
-      )}
-
+        </div>
+        <div hidden={section !== 'devices' && section !== 'projects' && section !== 'storage'}>
+          <div {...props(styles.above)}>
+            <ComputerSettings section={section} target={location.target} select={target => show(target ? { section, target } : { section })}
+              needsEnvironment={!!settings.environment?.length} needsHome={mountHome} onHomeUnsupported={setHomeUnsupported} />
+          </div>
+        </div>
+      </>}
+      {section === 'usage' && ready && <UsageContent />}
+      <div hidden={section !== 'diagnostics'}>
       <section aria-labelledby="settings-diagnostics" {...props(styles.section)}>
         <div {...props(styles.diagnosticsActions)}>
           <div>
@@ -359,7 +382,9 @@ export function SettingsPage() {
         ) : null}
       </section>
 
-      {settings && !settings.computer && <Section id="settings-extensions" title={t('settings.extensions')}>
+      </div>
+
+      {settings && !settings.computer && <div hidden={section !== 'extensions'}><Section id="settings-extensions" title={t('settings.extensions')}>
         <p id="extensions-hint" {...props(styles.help)}>{t('settings.extensionsHint')}</p>
         <form aria-labelledby="settings-extensions" aria-describedby="extensions-hint" onSubmit={(event) => void addExtension(event)} aria-busy={busy !== undefined} {...props(styles.row)}>
           <TextInput label={t('settings.extensionPackage')} value={packageName} onChange={(event) => setPackageName(event.target.value)} placeholder="@scope/pi-extension" />
@@ -381,8 +406,7 @@ export function SettingsPage() {
             <Button style={styles.secondary} aria-label={`${t('common.remove')} ${extension.name}`} disabled={busy !== undefined} onClick={() => void removeExtension(extension)}>{t('common.remove')}</Button>
           </li>)}
         </ul>}
-      </Section>}
-
-    </main>
+      </Section></div>}
+    </SettingsLayout>
   )
 }

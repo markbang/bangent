@@ -3,9 +3,11 @@ import { expect, test } from '@playwright/test'
 test('system appearance follows the device; an override survives reload and resets across tabs', async ({ page, context }) => {
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto('/')
-  const toLight = page.getByRole('button', { name: 'Switch to light theme' })
-  const toDark = page.getByRole('button', { name: 'Switch to dark theme' })
+  const menu = page.getByTestId('workspace-actions')
+  const toLight = page.getByRole('menuitem', { name: 'Switch to light theme' })
+  const toDark = page.getByRole('menuitem', { name: 'Switch to dark theme' })
   const body = page.locator('body')
+  await menu.click()
   await expect(toLight).toBeVisible()
   const dark = await body.evaluate((node) => getComputedStyle(node).backgroundColor)
   await page.emulateMedia({ colorScheme: 'light' })
@@ -15,6 +17,7 @@ test('system appearance follows the device; an override survives reload and rese
 
   await toDark.click()
   await page.reload()
+  await menu.click()
   await expect(toLight).toBeVisible()
   await expect(body).toHaveCSS('background-color', dark)
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -46,7 +49,7 @@ test.describe('touch settings', () => {
 
   test('refresh keeps keyboard focus and a failed check leaves the last result readable', async ({ page }) => {
     await page.goto('/settings')
-    await expect(page.getByTestId('settings-model')).toBeVisible()
+    await page.getByTestId('settings-nav-diagnostics').tap()
     const run = page.getByTestId('diagnostics-run')
     await run.focus()
     const idle = await run.evaluate(button => getComputedStyle(button).backgroundColor)
@@ -79,7 +82,13 @@ test.describe('touch settings', () => {
       return route.fulfill({ json: { home: 'home', revision: '1', hash: '', mount, inherited: {}, switches: {}, detected: [], skipped: [] } })
     })
     await page.goto('/settings')
-    await expect(page.getByText('Laptop · one')).toBeVisible()
+    const visit = async (section: string) => {
+      await page.getByRole('button', { name: 'Settings', exact: true }).tap()
+      await page.getByTestId(`settings-nav-${section}`).tap()
+    }
+    await page.getByTestId('settings-nav-devices').tap()
+    await expect(page.getByText('Laptop', { exact: true })).toBeVisible()
+    await visit('extensions')
     await page.getByText('Mount on execution devices', { exact: true }).tap()
     const toggle = page.getByText('Include Home resources with commands', { exact: true })
     const warning = page.getByText(/No online device supports Home/)
@@ -87,12 +96,15 @@ test.describe('touch settings', () => {
     await expect(device).toHaveCount(0)
     await toggle.tap()
     await expect(warning).toBeVisible()
+    await visit('devices')
     await expect(device).toBeVisible()
+    await visit('extensions')
     await toggle.tap()
     await expect(device).toHaveCount(0)
     await toggle.tap()
     await expect(warning).toBeVisible()
     upgraded = true
+    await visit('devices')
     await page.getByRole('button', { name: 'Refresh', exact: true }).tap()
     await expect(warning).toHaveCount(0)
     await expect(device).toHaveCount(0)
@@ -110,18 +122,28 @@ test.describe('touch settings', () => {
       return route.fulfill({ json: { extensions: method === 'POST' ? [other, { name, version: '2.0.0' }] : [other] } })
     })
     await page.goto('/settings')
-    await expect(page.getByTestId('settings-model')).toBeVisible()
+    await page.getByTestId('settings-nav-general').tap()
     const chinese = page.getByRole('radio', { name: '中文' })
     await chinese.tap()
     await expect(chinese).toBeChecked()
+    for (const target of [chinese, page.getByTestId('sign-out')]) {
+      await expect(target).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)')
+      const { width, height } = await target.evaluate(element => element.getBoundingClientRect())
+      expect(Math.min(width, height)).toBeGreaterThanOrEqual(44)
+    }
+    const back = page.getByRole('button', { name: '设置', exact: true })
+    await back.tap()
+    await page.getByTestId('settings-nav-models').tap()
     await expect(page.getByRole('button', { name: '显示模型列表' })).toBeVisible()
+    await back.tap()
+    await page.getByTestId('settings-nav-extensions').tap()
     const field = page.getByLabel('npm 包名')
     await field.fill(name)
     const install = page.getByRole('button', { name: '安装扩展' })
     await install.tap()
     await expect(field).toHaveValue('')
     const remove = page.getByRole('button', { name: `移除 ${name}`, exact: true })
-    for (const target of [chinese, field, install, remove, page.getByTestId('sign-out')]) {
+    for (const target of [field, install, remove]) {
       await expect(target).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)')
       const { width, height } = await target.evaluate(element => element.getBoundingClientRect())
       expect(Math.min(width, height)).toBeGreaterThanOrEqual(44)
@@ -256,3 +278,23 @@ test.describe('without JavaScript', () => {
     await expect(body).toHaveCSS('background-color', paper)
   })
 })
+
+for (const width of [1440, 390]) {
+  test(`visiting settings preserves the project editor, attachment and history at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/?project=app')
+    const draft = page.getByTestId('composer-input')
+    await draft.fill('Keep the report and the attachment together')
+    await page.getByTestId('attach-input').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') })
+    if (width < 900) {await page.getByTestId('sessions-trigger').click()}
+    await page.getByTestId(width < 900 ? 'open-settings-sheet' : 'open-settings').click()
+    await expect(page).toHaveURL('/settings')
+    await page.getByTestId('settings-nav-models').click()
+    await expect(page.getByTestId('settings-model')).toBeVisible()
+    if (width < 900) {await page.goBack()}
+    await page.getByRole('button', { name: 'Back to chat' }).click()
+    await expect(page).toHaveURL('/?project=app')
+    await expect(draft).toHaveValue('Keep the report and the attachment together')
+    await expect(page.getByTestId('attachment-name')).toHaveText('notes.txt')
+  })
+}

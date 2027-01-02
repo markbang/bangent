@@ -4,7 +4,7 @@ import { createSessionView, modelKey } from '@bangent/sdk';
 import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, RefObject } from 'react';
 import { flushSync } from 'react-dom'
 import { api } from '../api'
@@ -45,7 +45,7 @@ import { ReplyEditsContext, sameAnswer } from './reply-edits'
 import type { ReplyEdits } from './reply-edits'
 import { railStyles } from './rail-styles'
 import { ScrollRail } from './scroll-rail'
-import { ThemeToggle, themeActionLabel, useTheme } from './theme-toggle'
+import { themeActionLabel, useTheme } from './theme-toggle'
 import { CommandMenu } from './commands'
 import type { ChatCommand } from './commands'
 import { observeResultEnd, watchResult } from './session-attention'
@@ -72,6 +72,11 @@ import { useDeletedSession } from './deleted-session'
 import { useDraftSave } from './use-draft-save'
 import { stackQuery, useStacked } from './use-stacked'
 import { useStickToBottom } from './use-stick-to-bottom'
+import { useWorkspacePanes } from './use-workspace-panes'
+import { useSettingsNavigation } from '../settings/use-settings-navigation'
+import type { SettingsLocation } from '../settings/sections'
+
+const SettingsPage = lazy(() => import('../settings/settings-page').then(module => ({ default: module.SettingsPage })))
 
 type DialogFeedback = { dialog: string; status?: Awaited<ReturnType<typeof answerDialog>> }
 
@@ -226,7 +231,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     }
   }, [])
   /** The file panel: closed, open on the file list (`target` null), or open on one file. */
-  const [preview, setPreview] = useState<{ target: PreviewTarget | null } | null>(null)
+  const [preview, setPreview] = useState<{ target: PreviewTarget | null; full?: boolean } | null>(null)
   const trigger = useRef<HTMLElement | null>(null)
   const openPreview = (target: PreviewTarget | null) => {
     const active = document.activeElement
@@ -237,9 +242,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setPreview(null)
     requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
   }
-  const [collapsed, setCollapsed] = useState(false)
-  const [railSize, setRailSize] = useState<number | `${number}px`>(size.sessionRail)
-  const [fileSize, setFileSize] = useState(32)
+  const { collapsed, setCollapsed, railSize, setRailSize, fileSize, setFileSize } = useWorkspacePanes(!!preview)
+  const settingsNav = useSettingsNavigation()
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState(() => routeProject ?? rail.scopePreference ?? allProjects)
   const [sheetQuery, setSheetQuery] = useState('')
@@ -510,7 +514,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setFollowingId(undefined)
     requestAnimationFrame(() => {if (isCurrent()) {trigger?.focus({ preventScroll: true })}})
   }
-  const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined || commandsOpen || follow
+  const fullFiles = !stacked && !!preview?.full
+  const hasModal = !!settingsNav.panel || fullFiles || sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined || commandsOpen || follow
   const covered = hasModal || (stacked && preview !== null) || searchOpen || location !== undefined
   const focusAsk = asks.length > 0 && desk() && !covered && !draft &&
     (document.activeElement === document.body || !!document.activeElement?.closest('footer form'))
@@ -532,8 +537,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }, [sessionId, resultId, scrollRef])
 
   useEffect(() => {
-    setWorkspaceTitle(activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`)
-  }, [activeLabel])
+    const title = settingsNav.panel ? t('common.settings') : fullFiles ? t('nav.files') : activeLabel
+    setWorkspaceTitle(title ? `${title} · bangent` : 'bangent')
+  }, [activeLabel, settingsNav.panel, fullFiles, t])
   // An unscoped home lists work across projects even though the composer has a default destination.
   const [projectPanel, setProjectPanel] = useState<{ project: string; kind: 'memory' | 'work' }>()
   const panelProject = projectPanel?.kind === 'work' ? routeProject ?? '' : currentProject
@@ -977,7 +983,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     if (window.matchMedia(stackQuery).matches) {
       setSheetRename(true)
       setSheetOpen(true)
-    } else {setRenameSignal((count) => count + 1)}
+    } else {setCollapsed(false); setRenameSignal((count) => count + 1)}
   }
 
   const renameSession = (id: string, title: string) =>
@@ -988,8 +994,21 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     void rail.setArchived(id, nextArchived).catch((error: unknown) => setComposerError(message(error)))
   }
 
-  const openSettings = () => void navigate({ to: '/settings' })
-  const openUsage = () => void navigate({ to: '/usage' })
+  const settingsTrigger = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (settingsNav.panel || !settingsTrigger.current) {return}
+    const previous = settingsTrigger.current
+    settingsTrigger.current = null
+    const focus = previous.isConnected ? previous : document.querySelector<HTMLElement>(stacked ? '[data-testid="sessions-trigger"]' : '[data-testid="open-settings"]')
+    focus?.focus({ preventScroll: true })
+  }, [settingsNav.panel, stacked])
+  const showSettings = (location: SettingsLocation) => {
+    settingsTrigger.current = document.activeElement?.closest<HTMLElement>('button, input, textarea') ?? null
+    setSheetOpen(false)
+    settingsNav.show(location)
+  }
+  const openSettings = () => showSettings({})
+  const openUsage = () => showSettings({ section: 'usage' })
 
   const canSearch = ready && (hasMessages || load.before !== null || search.open)
 
@@ -1010,7 +1029,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const searchRef = useRef<HTMLInputElement>(null)
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (follow || panel || memory.snapshot()?.dialog || event.isComposing || event.defaultPrevented) {return}
+    if (settingsNav.panel || fullFiles || follow || panel || memory.snapshot()?.dialog || event.isComposing || event.defaultPrevented) {return}
     if (event.key === 'PageUp' && event.isTrusted && !covered && !reading.waiting && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       notePageUp(event.target)
     }
@@ -1090,12 +1109,19 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         <Icon name="sliders" tone="muted" />
         {t('common.settings')}
       </Button>
-      <IconButton data-testid="open-usage" label={t('common.usage')} name="chart" onClick={openUsage} />
-      <IconButton data-testid="open-commands" label={t('commands.title')} name="command" aria-keyshortcuts="Control+K Meta+K" onClick={() => {
-        setSheetOpen(false)
-        setCommandsOpen(true)
-      }} />
-      <ThemeToggle {...theme} />
+      <Menu align="end" triggerTestId="workspace-actions" trigger={<IconButton name="more-horizontal" label={t('settings.more')} />}
+        items={[
+          { label: t('common.usage'), icon: 'chart' },
+          { label: t('commands.title'), icon: 'command' },
+          { label: themeActionLabel(theme.next, t), icon: theme.next === 'dark' ? 'moon' : 'sun' },
+          { label: t('settings.diagnostics'), icon: 'pulse' },
+        ]}
+        onSelect={action => {
+          if (action === t('common.usage')) {openUsage()}
+          else if (action === t('commands.title')) {setSheetOpen(false); setCommandsOpen(true)}
+          else if (action === t('settings.diagnostics')) {showSettings({ section: 'diagnostics' })}
+          else {theme.toggle()}
+        }} />
     </div>
   )
 
@@ -1126,6 +1152,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       onSelectScope={selectScope}
       onSelect={selectSession}
       onRename={renameSession}
+      onArchive={id => setSessionArchived(id, true)}
+      onProjectSettings={settings?.computer ? project => showSettings({ section: 'projects', target: project.id }) : undefined}
       onRestore={(id) => setSessionArchived(id, false)}
       restoringIds={rail.archivingIds}
       onNewSession={(project) => newSession(project)}
@@ -1140,14 +1168,15 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const referencePreview = (path: string) => {
     addReference(path)
     // Remove the modal before focusing, still inside the tap that can raise the keyboard.
-    if (stacked) {flushSync(() => setPreview(null))}
+    if (stacked || fullFiles) {flushSync(() => setPreview(null))}
     composerInput.current?.focus()
   }
   const filePanel = preview && fileScope ? (
     <FilePanel key={`${fileScope.kind}:${fileScope.id}`} mobile={stacked} selectSession={selectSession} scope={fileScope} target={preview.target}
       session={view && cwd !== undefined ? { cwd, base, messages: view.messages } : undefined}
       reference={editorDisabled ? undefined : referencePreview}
-      open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
+      full={fullFiles} toggleFull={() => setPreview({ ...preview, full: !fullFiles })}
+      open={(target) => setPreview({ ...preview, target })} back={() => setPreview({ ...preview, target: null })} close={closePreview} />
   ) : null
 
   const recent = sessionId === undefined && !sessionsLoading && !prompt.trim() && attachments.length === 0 && asks.length === 0 &&
@@ -1167,15 +1196,17 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     : undefined
 
   return (
-    <div data-testid="chat-page" {...props(styles.shell)}>
+    <>
+    <div data-testid="chat-page" inert={!!settingsNav.panel} {...props(styles.shell, !!settingsNav.panel && styles.obscured)}>
       <PaneGroup orientation="horizontal" className={props(styles.group).className} onLayoutCommit={([rail]) => setRailSize(rail)}>
       {!collapsed && stacked === false && <Pane id="sessions-pane" defaultSize={railSize} minSize={size.paneMinHeight} maxSize="40%" className={props(styles.railOnly).className}>
-        <aside {...props(styles.sidebar)}>
+        <aside inert={fullFiles} {...props(styles.sidebar)}>
           <div {...props(styles.sidebarHeader)}>
             <p {...props(styles.brand, styles.railBrand)}>
               <BrandMark />
               bangent
             </p>
+            <IconButton data-testid="open-commands" label={t('commands.title')} name="command" aria-keyshortcuts="Control+K Meta+K" onClick={() => setCommandsOpen(true)} />
             <IconButton label={t('nav.collapseSidebar')} name="panel-left" onClick={() => setCollapsed(true)} />
           </div>
           <div ref={sessionsRef} {...props(styles.sidebarBody)}>
@@ -1184,6 +1215,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 label={t('nav.searchSessions')}
                 hideLabel
                 placeholder={t('nav.searchSessions')}
+                style={styles.searchField}
                 testId="session-search"
                 inputRef={searchRef}
                 value={query}
@@ -1192,18 +1224,19 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   if (event.key === 'Escape') {setQuery('')}
                 }}
               />
+              <span {...props(styles.searchIcon)}><Icon name="search" /></span>
             </div>
             {list(false)}
           </div>
           {globalActions('open-settings')}
         </aside>
       </Pane>}
-      {!collapsed && stacked === false && <PaneDivider label={t('nav.resizeSessions')} style={styles.railOnly} />}
+      {!collapsed && stacked === false && <PaneDivider label={t('nav.resizeSessions')} style={[styles.railOnly, fullFiles && styles.obscured]} />}
       {/* Files split the reading area, never the session rail. */}
       <Pane id="workspace-pane" minSize={filePanel && !stacked ? chatWithFilesMin : size.chatPaneMin}>
       <PaneGroup orientation="horizontal" className={props(styles.group).className} onLayoutCommit={([, files]) => setFileSize(files)}>
       <Pane id="chat-pane" minSize={size.chatPaneMin} className={props(styles.pane, styles.readingSurface).className}>
-      <main aria-busy={sessionId !== undefined && !ready} {...props(styles.main)}>
+      <main inert={fullFiles} aria-busy={sessionId !== undefined && !ready} {...props(styles.main)}>
         <header {...props(page.column, styles.header, firstPrompt && styles.headerPadding)}>
           <div data-chat-navigation="" {...props(styles.mobileOnly)}>
             <Sheet
@@ -1581,7 +1614,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       </main>
       </Pane>
       {filePanel && !stacked && <>
-        <PaneDivider label={t('nav.resizeFiles')} />
+        <PaneDivider label={t('nav.resizeFiles')} style={fullFiles && styles.obscured} />
         <Pane id="files-pane" defaultSize={fileSize} minSize={size.filesPaneMin} className={props(styles.pane).className}>
           {filePanel}
         </Pane>
@@ -1598,7 +1631,14 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         </Dialog>
       ) : null}
 
-      <CommandMenu open={commandsOpen} onOpenChange={setCommandsOpen} commands={{ chat: chatCommands, app: appCommands, sessions: sessionCommands }} />
+      <CommandMenu open={commandsOpen} onOpenChange={setCommandsOpen} commands={{ chat: chatCommands, app: appCommands, sessions: sessionCommands }}
+        scope={fileScope} openFile={path => openPreview({ path })} computer={!!settings?.computer} showSettings={showSettings}
+        projects={commandsOpen ? projects.map(project => ({
+          value: `project:${project.id}`, label: project.name, icon: 'folder', run: () => {
+            selectScope(project.id)
+            if (stacked) {setSheetOpen(true)} else {setCollapsed(false)}
+          },
+        })) : []} />
       {deleteTarget ? <DeleteProjectDialog project={deleteTarget} cancelRef={cancelDeleteProject} close={() => {
         setDeleteTarget(null)
         if (stacked) {setSheetOpen(true)}
@@ -1661,5 +1701,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         </form>
       </Dialog>
     </div>
+    {settingsNav.panel && <Suspense fallback={<p role="status" {...props(page.column, page.document)}>{t('common.loading')}</p>}>
+      <SettingsPage location={settingsNav.panel} show={settingsNav.show} close={settingsNav.close} back={settingsNav.back} onChange={setSettings} />
+    </Suspense>}
+    </>
   )
 }

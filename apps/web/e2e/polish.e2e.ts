@@ -182,6 +182,7 @@ test.describe('touch targets, deduplication, and narrow-screen layout', () => {
 
       // Desktop /settings has only one visible "Default model" text while keeping the accessible combobox name.
       await page.goto('/settings', { waitUntil: 'load' })
+      await page.getByTestId('settings-nav-models').click()
       await expect(page.getByRole('combobox', { name: 'Default model' })).toBeVisible()
       const visibleDefaultModelCount = await page.evaluate(() => {
         let count = 0
@@ -224,13 +225,16 @@ test.describe('touch targets, deduplication, and narrow-screen layout', () => {
         expect(projectPickerHeight).toBeGreaterThanOrEqual(43.5)
         expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
 
-        // W-01 /settings Back to chat >= 44px & aligned with Sign out, npm package input >= 44px.
+        // W-01: the index, account and extension controls keep touch targets at every depth.
         await page.goto('/settings', { waitUntil: 'load' })
         const backRect = await page.getByRole('link', { name: 'Back to chat' }).evaluate((el) => el.getBoundingClientRect())
+        await page.getByTestId('settings-nav-general').tap()
         const signOutRect = await page.getByTestId('sign-out').evaluate((el) => el.getBoundingClientRect())
+        await page.getByRole('button', { name: 'Settings', exact: true }).tap()
+        await page.getByTestId('settings-nav-extensions').tap()
         const npmRect = await page.getByLabel('npm package').evaluate((el) => el.getBoundingClientRect())
         expect(backRect.height).toBeGreaterThanOrEqual(43.5)
-        expect(Math.abs((backRect.top + backRect.height / 2) - (signOutRect.top + signOutRect.height / 2))).toBeLessThanOrEqual(2)
+        expect(signOutRect.height).toBeGreaterThanOrEqual(43.5)
         expect(npmRect.height).toBeGreaterThanOrEqual(43.5)
         expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
 
@@ -881,6 +885,7 @@ test.describe('Round 6: diagnostics check and archived session restore workflow'
         await page.goto('/settings', { waitUntil: 'load' })
         await expect(page.getByTestId('settings-page')).toBeVisible()
 
+        await page.getByTestId('settings-nav-diagnostics').click()
         const runButton = page.getByTestId('diagnostics-run')
         await expect(runButton).toBeVisible()
         if (c.hasTouch) {
@@ -913,6 +918,8 @@ test.describe('Round 6: diagnostics check and archived session restore workflow'
         expect(listText).not.toContain('/tmp/')
 
         // Other settings controls stay interactive and unblocked.
+        if (c.hasTouch) {await page.goBack()}
+        await page.getByTestId('settings-nav-general').click()
         await expect(page.getByTestId('settings-theme')).toBeVisible()
         await expect(page.getByTestId('settings-language')).toBeVisible()
 
