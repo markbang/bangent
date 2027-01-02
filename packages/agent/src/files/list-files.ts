@@ -1,5 +1,6 @@
 import { readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { isViewerPath } from '@bangent/protocol'
 import type { DirectoryEntry } from '@bangent/protocol'
 
 export const maxFiles = 50
@@ -29,7 +30,7 @@ export function assertSafeQuery(query: string): void {
 export function listDirectory(root: string, directory: string): Array<DirectoryEntry> {
   assertSafeQuery(directory)
   const segments = directory ? directory.split('/') : []
-  if (segments.some((name) => !name || name === '.' || ignoredDirectories.has(name) || name.includes('\0'))) {
+  if ((directory && !isViewerPath(directory, 'folder')) || segments.some(name => ignoredDirectories.has(name))) {
     throw new InvalidFileQueryError('Expected a project-relative directory.')
   }
   const path = join(realpathSync(root), ...segments)
@@ -37,8 +38,10 @@ export function listDirectory(root: string, directory: string): Array<DirectoryE
     if (realpathSync(path) !== path) {throw new InvalidFileQueryError('Linked directories cannot be listed.')}
     const entries: Array<DirectoryEntry> = []
     for (const entry of readdirSync(path, { withFileTypes: true })) {
-      if (entry.isDirectory() && !ignoredDirectories.has(entry.name)) {entries.push({ name: entry.name, kind: 'folder' })}
-      else if (entry.isFile()) {entries.push({ name: entry.name, kind: 'file' })}
+      const kind = entry.isDirectory() ? 'folder' : 'file'
+      if (kind === 'folder' ? ignoredDirectories.has(entry.name) : !entry.isFile()) {continue}
+      const child = directory ? `${directory}/${entry.name}` : entry.name
+      if (isViewerPath(child, kind)) {entries.push({ name: entry.name, kind })}
     }
     return entries.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name, 'en', { numeric: true }) : a.kind === 'folder' ? -1 : 1)
   } catch (error) {
@@ -83,6 +86,7 @@ export function listFiles(query: string, { root, limit = maxFiles, scanLimit = m
       if (directory ? ignoredDirectories.has(entry.name) : !entry.isFile()) {continue}
       if (++scanned > scanLimit) {break}
       const path = dir === '' ? entry.name : `${dir}/${entry.name}`
+      if (!isViewerPath(path, directory ? 'folder' : 'file')) {continue}
       if (directory) {pending.push(path)}
       else if (path.toLowerCase().includes(needle)) {matches.push(path)}
     }

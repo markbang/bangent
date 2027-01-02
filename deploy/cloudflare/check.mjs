@@ -223,11 +223,23 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
   }
   assert.equal((await json(piPath)).home, global.home)
   const seed = (root, path, text) => json(`${root}/file?path=${path}&hash=`, 'PUT', new TextEncoder().encode(text))
-  await seed(home, '.pi/agent/skills/style/SKILL.md', '---\nname: style\ndescription: Global style\n---\nGlobal skill text')
+  const skill = '.pi/agent/skills/style/SKILL.md'
+  await seed(home, skill, '---\nname: style\ndescription: Global style\n---\nGlobal skill text')
   await seed(home, '.pi/agent/prompts/review.md', 'Review $1 / ${@:2} / ${3:-last}')
   await seed(home, '.pi/agent/settings.json', '{"theme":"dark"}')
   await seed(home, '.pi/agent/extensions/unknown.ts', 'throw new Error("not executable")')
   await seed(home, '.pi/agent/auth.json', 'not for the device')
+  const alternative = '.agents/skills/copyedit/SKILL.md'
+  await seed(home, alternative, '---\nname: copyedit\ndescription: Review drafts\n---\nReview drafts')
+  const folders = (await json(`${home}/files?dir=`)).entries.filter(row => row.kind === 'folder').map(row => row.name)
+  assert.deepEqual(folders.sort(), ['.agents', '.pi'])
+  const resources = new Set((await json(`${home}/files?dir=.pi/agent`)).entries.map(row => row.name))
+  assert.ok(resources.has('skills') && !resources.has('auth.json'))
+  assert.deepEqual((await json(`${home}/files?q=SKILL.md`)).files.sort(), [alternative, skill])
+  assert.match(await (await send(`${home}/preview?path=${alternative}`)).text(), /Review drafts/)
+  assert.match(await (await send(`${home}/preview?path=${skill}`)).text(), /Global skill text/)
+  assert.deepEqual((await json(`${home}/files?q=auth.json`)).files, [])
+  assert.equal((await send(`${home}/preview?path=.pi/agent/auth.json`)).status, 404)
   const objects = await mf.getR2Bucket('OBJECTS')
   const workspaces = await mf.getDurableObjectNamespace('WORKSPACES')
   const objectKey = (id, hash) => `workspaces/${workspaces.idFromName(id)}/${hash}`
@@ -259,8 +271,11 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
   assert.equal((await (await send(`${home}/file?path=.pi/agent/settings.json`)).json()).theme, 'dark')
   const projectId = (await json('/api/projects', 'POST', { name: 'Scoped' })).project.id
   const scoped = `/api/sessions/${(await json('/api/sessions', 'POST', { project: projectId })).session.id}`
-  await seed(`/api/projects/${projectId}`, '.agents/skills/style/SKILL.md', '---\nname: style\ndescription: Project style\n---\nLocal skill text')
+  const localSkill = '.agents/skills/style/SKILL.md'
+  await seed(`/api/projects/${projectId}`, localSkill, '---\nname: style\ndescription: Project style\n---\nLocal skill text')
   await seed(`/api/projects/${projectId}`, '.pi/extensions/pi-web-access/index.ts', 'throw new Error("not executed")')
+  assert.deepEqual((await json(`${scoped}/files/check`, 'POST', { paths: [localSkill, '.env'] })).files, [localSkill])
+  assert.match(await (await send(`${scoped}/preview?path=${localSkill}`)).text(), /Local skill text/)
   const style = async () => (await json(`${scoped}/choices`)).commands.filter(item => item.name === 'skill:style').map(item => item.description)
   assert.deepEqual(await style(), ['Global style'])
   const trust = await json(piPath, 'PUT', { project: projectId, trusted: true, revision: active.revision })
