@@ -7,6 +7,7 @@ export type Device = {
   arch: string
   executor?: 'host' | 'docker'
   environment?: boolean
+  piHome?: boolean
   gpu: boolean
   online: boolean
   busy: boolean

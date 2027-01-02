@@ -7,6 +7,7 @@ import type { ChangeProjectDefault, CurrentAnswer, UiDialog } from '@bangent/pro
 import { replacement } from '../src/pi/current-answer'
 import { sha256 } from './contracts';
 import type { Env, Command, SessionContext, Relay } from './contracts';
+import { commandOutput, startCommand, unconfirmed } from './dispatch'
 import { github } from './github'
 import { followUpTool } from './schedules'
 import type { Schedules } from './schedules';
@@ -16,7 +17,6 @@ export const jobRecoveryMs = 60_000
 export const Answer = defineSignal({ name: 'bangent.answer', version: 1, schema: obj({ value: opt(str()), confirmed: opt(bool()), cancelled: opt(bool()) }) })
 export const result = (text: string, isError = false): ToolExecutionResult => ({ output: [{ type: 'text', text: text.slice(0, 48_000) }], isError })
 export const finished = (state: string) => ['succeeded', 'failed', 'stopped', 'interrupted'].includes(state)
-export const unavailable = 'No available node. Check node selection, permissions and connectivity. A dispatched job may have side effects; check job status before retrying.'
 
 type Host = {
   info(): SessionContext
@@ -45,15 +45,20 @@ function shell(relay: Relay, host: Host) {
     async execute({ command, gpu }, api, context) {
       const input = await api.memo('job', { ...commandFor(host.info(), command), ...(gpu && { gpu }) }, context)
       if (!api.checkpoint) {
-        try {await relay.start(input)} catch {return result(unavailable, true)}
+        const started = await startCommand(relay, input)
+        if (!started) {return result(unconfirmed, true)}
+        if ('rejected' in started) {return result(started.rejected, true)}
         await api.details({ jobId: input.jobId }, context)
       }
       const job = await relay.status(input.jobId, host.info().session.id).catch(() => undefined)
       if (job === null) {return result('Remote job disappeared. It was not restarted.', true)}
-      if (job && finished(job.state)) {return result(`${job.output}\n[${job.state}, exit ${job.exitCode ?? 'unknown'}]`, job.state !== 'succeeded')}
+      if (job && finished(job.state)) {return result(`${commandOutput(job)}\n[${job.state}, exit ${job.exitCode ?? 'unknown'}]`, job.state !== 'succeeded')}
       if (job) {host.output(input.jobId, job.output)}
-      const retry = job?.watching ? jobRecoveryMs : job ? 1000 : 5000
-      return { kind: 'sleep', until: api.now() + retry, checkpoint: input.jobId, ...(job?.watching && { signals: [JobEnded.key(input.jobId)] }) }
+      // A deadline or a wake permanently closes this Pi signal key. Long jobs
+      // must keep polling the original receipt, never re-arm the key or relaunch.
+      const waitForSignal = job?.watching && !await api.readSignal(JobEnded, input.jobId, context)
+      const retry = waitForSignal ? jobRecoveryMs : job && !job.watching ? 1000 : 5000
+      return { kind: 'sleep', until: api.now() + retry, checkpoint: input.jobId, ...(waitForSignal && { signals: [JobEnded.key(input.jobId)] }) }
     },
     async cancel(_, api, context) {
       const input = await api.memo<Command>('job', context)

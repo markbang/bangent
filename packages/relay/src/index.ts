@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers'
-import { compatible, id, parseProfile, Registry } from './registry'
+import { compatible, id, parseProfile, pickDevice, Registry } from './registry'
 import type { Device, RecordOfJob } from './registry'
 import { decode, encode, storageId, validCommandEnvironment } from './wire'
-import type { Call, Entry, Job, MachineMessage, RelayMessage, RunInput, Volume, PiMount } from './wire'
+import type { Call, Entry, Job, MachineMessage, Rejection, RelayMessage, RunInput, Volume, PiMount } from './wire'
 
 interface Workspace {
   checkout(jobId: string): Promise<{ version: number; files: Array<Entry> }>
@@ -85,7 +85,7 @@ export class RelayDO extends DurableObject<Env> {
       const project = url.searchParams.get('project') ?? undefined
       if (project !== undefined && !id(project)) { return error('Invalid project', 400) }
       const nodes = this.#db.devices().map((device) => ({
-        id: device.id, name: 'Node', platform: '', arch: '', gpu: false, environment: false, storage: [], ...device.profile,
+        id: device.id, name: 'Node', platform: '', arch: '', gpu: false, environment: false, piHome: false, storage: [], ...device.profile,
         online: !!this.#online(device), lastSeen: this.#seen(device), busy: this.#busy(device.id),
       }))
       return json({ nodes, selection: this.#db.selection(project), jobs: this.#db.list(project) })
@@ -172,16 +172,16 @@ export class RelayDO extends DurableObject<Env> {
     if (record && !record.committing) { await this.#interrupt(record, 'Node revoked') }
   }
 
-  async start(input: RunInput): Promise<Job> {
+  async start(input: RunInput): Promise<Job | Rejection> {
     const { jobId, project, command, nodeId, gpu } = input
     if (!id(jobId) || !id(project) || !command || typeof command !== 'string' || command.length > 131_072
       || (nodeId !== undefined && !id(nodeId)) || (gpu !== undefined && typeof gpu !== 'boolean')) {
-      throw new Error('Invalid job input')
+      return { rejected: 'invalid-input' }
     }
     const fingerprint = await digest(JSON.stringify([project, command, nodeId, gpu]))
-    const receipt = () => {
+    const receipt = (): Job | Rejection | undefined => {
       const prior = this.#db.get(jobId)
-      if (prior && prior.fingerprint !== fingerprint) { throw new Error('Job ID already used for a different request') }
+      if (prior && prior.fingerprint !== fingerprint) { return { rejected: 'job-conflict' } }
       return prior?.job
     }
     const prior = receipt()
@@ -190,27 +190,32 @@ export class RelayDO extends DurableObject<Env> {
     let environment: Record<string, string> | undefined
     if (this.env.COMPUTER !== undefined) {
       let saved: unknown
+      let homeLoaded = false
       const computer = this.env.COMPUTER.getByName('owner')
       try {
         piHome = await computer.piMount()
+        homeLoaded = true
         saved = await computer.commandEnvironment()
       } catch { /* never forward RPC details */ }
       // Another start may have reserved this ID during the RPC.
       const concurrent = receipt()
       if (concurrent) { return concurrent }
-      if (!validCommandEnvironment(saved)) { throw new Error('Command environment unavailable. Check owner settings.') }
+      if (!homeLoaded) { return { rejected: 'home-unavailable' } }
+      if (!validCommandEnvironment(saved)) { return { rejected: 'environment-unavailable' } }
       if (Object.keys(saved).length) { environment = saved }
     }
     const defaults = this.#db.selection(project)
-    if (defaults.storage.length && nodeId && nodeId !== defaults.nodeId) { throw new Error('Storage belongs to another node') }
+    if (defaults.storage.length && nodeId && nodeId !== defaults.nodeId) { return { rejected: 'storage' } }
     const selection = { ...defaults, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu, environment: !!environment, piHome: !!piHome }
-    const device = this.#db.devices().find((item) => compatible(item, selection) && !this.#busy(item.id) && this.#online(item))
-    if (!device) { throw new Error('No compatible idle node online. Check node selection, storage and node version.') }
+    const device = pickDevice(this.#db.devices(), selection, {
+      online: item => !!this.#online(item), busy: item => this.#busy(item.id),
+    })
+    if ('rejected' in device) { return device }
     const now = Date.now()
     const job: Job = { jobId, project, nodeId: device.id, state: 'starting', createdAt: now, updatedAt: now, exitCode: null }
     const record: RecordOfJob = { job, fingerprint, seq: 0, renewed: now }
     const connection = this.#online(device)
-    if (!connection) { throw new Error('Node disconnected') }
+    if (!connection) { return { rejected: 'offline' } }
     const info = attachment(connection)
     const base = info.project === project ? info.token : undefined
     this.#db.reserve(record)
@@ -256,7 +261,9 @@ export class RelayDO extends DurableObject<Env> {
   }
 
   async run(input: RunInput): Promise<{ output: string; exitCode: number | null }> {
-    let job = await this.start(input)
+    const started = await this.start(input)
+    if ('rejected' in started) { throw new Error(`Command rejected: ${started.rejected}`) }
+    let job = started
     while (job.state === 'starting' || job.state === 'running' || job.state === 'stopping') {
       await new Promise<void>((resolve) => { setTimeout(resolve, 500) })
       job = this.#db.require(job.jobId).job

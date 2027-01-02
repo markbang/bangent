@@ -106,7 +106,11 @@ function PairCode({ pairing, close }: { pairing: Pairing; close: () => void }) {
   )
 }
 
-export function ComputerSettings({ needsEnvironment }: { needsEnvironment: boolean }) {
+export function ComputerSettings({ needsEnvironment, needsHome, onHomeUnsupported }: {
+  needsEnvironment: boolean
+  needsHome: boolean
+  onHomeUnsupported: (unsupported: boolean) => void
+}) {
   const { t } = useI18n()
   const { run, busy, alert } = useAction()
   const [data, setData] = useState<{ info: ComputerInfo; nodes: Array<Device> }>()
@@ -122,6 +126,8 @@ export function ComputerSettings({ needsEnvironment }: { needsEnvironment: boole
       .then(([next, devices]) => {
         if (!abort.signal.aborted) {
           setData({ info: next, nodes: devices.nodes })
+          const online = devices.nodes.filter(node => node.online)
+          onHomeUnsupported(online.length > 0 && !online.some(node => node.piHome))
           setNotice('')
         }
       })
@@ -131,7 +137,7 @@ export function ComputerSettings({ needsEnvironment }: { needsEnvironment: boole
         }
       })
     return () => abort.abort()
-  }, [refresh, t])
+  }, [refresh, t, onHomeUnsupported])
   useEffect(() => {
     if (!pairing) {
       return
@@ -195,6 +201,8 @@ export function ComputerSettings({ needsEnvironment }: { needsEnvironment: boole
       </div>
       {info && !nodes.length && <p {...props(styles.note)}>{t('computer.empty')}</p>}
       {nodes.map((node) => {
+        const upgrade = needsHome && !node.piHome ? 'computer.homeUpgrade'
+          : needsEnvironment && !node.environment ? 'environment.upgrade' : undefined
         const placed = info?.projects.some((project) => project.tiers.some((tier) => tier.node === node.id))
         return (
           <div key={node.id} {...props(styles.stack, styles.section)}>
@@ -220,7 +228,7 @@ export function ComputerSettings({ needsEnvironment }: { needsEnvironment: boole
                 </Button>
               )}
             </div>
-            {needsEnvironment && !node.environment && <p {...props(styles.note)}>{t('environment.upgrade')}</p>}
+            {upgrade && node.platform && <p role="status" {...props(styles.note, styles.alert)}>{t(upgrade)}</p>}
             {placed && <p {...props(styles.note)}>{t('computer.inUse')}</p>}
             {remove === node.id && (
               <div {...props(styles.row)}>

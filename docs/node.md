@@ -28,6 +28,8 @@ Replace the example address with your Worker’s HTTPS origin (no path, query or
 
 Check that the paired device is online. Auto mode picks an idle compatible device. A project can override the global selection. Pin a device before selecting its storage; pinned jobs never fail over. A device runs one job at a time, and the Worker leases the project for one writer. Changing devices affects **new** jobs only.
 
+**Online but unable to run commands?** Refresh **Settings → Devices and storage**. Including Home resources requires `bangent-node` 0.5.0+; saved command variables require 0.3.0+. Upgrade and restart the client when idle, or select a trusted device with the required capabilities. Turning off the [optional Home mount](pi-resources.md) does not stop Pi from loading global resources. If dispatch is unconfirmed, check the original job and its effects before retrying.
+
 Run this as a shell job from a private chat:
 
 ```sh

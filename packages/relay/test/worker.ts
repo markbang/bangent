@@ -14,7 +14,12 @@ interface Env {
 export class ComputerFixture extends DurableObject<Env> {
   #environment: Record<string, string> | null = {}
   set(environment: Record<string, string> | null) { this.#environment = environment }
-  piMount() { return undefined }
+  #mount: boolean | null = false
+  mount(enabled: boolean | null) { this.#mount = enabled }
+  piMount() {
+    if (this.#mount === null) { throw new Error('Simulated private Home storage failure') }
+    return this.#mount ? [] : undefined
+  }
   commandEnvironment() {
     if (this.#environment === null) { throw new Error('Simulated owner storage failure') }
     return this.#environment
@@ -115,6 +120,11 @@ export default {
     if (url.pathname.startsWith('/api/')) { return relay.fetch(request) }
     try {
       switch (url.pathname) {
+        case '/mount': {
+          const { enabled } = await request.json<{ enabled: boolean | null }>()
+          await env.COMPUTER.getByName('owner').mount(enabled)
+          return Response.json(true)
+        }
         case '/environment': {
           const { variables } = await request.json<{ variables: Record<string, string> | null }>()
           await env.COMPUTER.getByName('owner').set(variables)
@@ -127,7 +137,10 @@ export default {
         }
         case '/stats': return Response.json(await store.stats())
         case '/run': return Response.json(await relay.run(await request.json<RunInput>()))
-        case '/start': return Response.json(await relay.start(await request.json<RunInput>()))
+        case '/start': {
+          const result = await relay.start(await request.json<RunInput>())
+          return Response.json(result, { status: 'rejected' in result ? 409 : 200 })
+        }
         case '/volume': {
           const input = await request.json<VolumeRequest>()
           const bytes = await relay.volume({ ...input, data: input.data === undefined ? undefined : decode(input.data) })

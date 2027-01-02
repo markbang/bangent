@@ -1,5 +1,5 @@
 import { storageId } from './wire'
-import type { Job, Profile, Selection, Storage } from './wire'
+import type { Job, Profile, Rejection, Selection, Storage } from './wire'
 
 export type Device = { id: string; tokenHash: string; seen: number; connection?: string; profile?: Profile }
 export type RecordOfJob = {
@@ -35,12 +35,39 @@ export function parseProfile(input: Profile): Profile {
   return { name, platform, arch, executor, environment, piHome, gpu, storage: stores }
 }
 
-export function compatible(device: Device, selection: Selection & { environment?: boolean; piHome?: boolean }): boolean {
-  const profile = device.profile
-  return !!profile && (!selection.nodeId || device.id === selection.nodeId) && (!selection.gpu || profile.gpu)
-    && (!selection.piHome || profile.piHome === true)
-    && (!selection.environment || profile.environment === true)
-    && selection.storage.every((key) => profile.storage.some((s) => s.id === key))
+type Requirements = Selection & { environment?: boolean; piHome?: boolean }
+
+// Narrow the whole pool one requirement at a time. A busy compatible device
+// must not look like an upgrade problem just because a legacy node is idle.
+export function pickDevice(devices: Array<Device>, selection: Requirements, availability?: {
+  online(device: Device): boolean
+  busy(device: Device): boolean
+}): Device | Rejection {
+  let pool = selection.nodeId ? devices.filter(d => d.id === selection.nodeId) : devices
+  if (!pool.length) { return { rejected: selection.nodeId ? 'selection' : 'unpaired' } }
+  pool = pool.filter(d => d.profile && (!availability || availability.online(d)))
+  if (!pool.length) { return { rejected: 'offline' } }
+  if (selection.storage.length) {
+    pool = pool.filter(d => selection.storage.every(key => d.profile?.storage.some(s => s.id === key)))
+    if (!pool.length) { return { rejected: 'storage' } }
+  }
+  if (selection.gpu) {
+    pool = pool.filter(d => d.profile?.gpu)
+    if (!pool.length) { return { rejected: 'gpu' } }
+  }
+  if (selection.piHome) {
+    pool = pool.filter(d => d.profile?.piHome === true)
+    if (!pool.length) { return { rejected: 'home-version' } }
+  }
+  if (selection.environment) {
+    pool = pool.filter(d => d.profile?.environment === true)
+    if (!pool.length) { return { rejected: 'environment-version' } }
+  }
+  return pool.find(d => !availability?.busy(d)) ?? { rejected: 'busy' }
+}
+
+export function compatible(device: Device, selection: Requirements): boolean {
+  return !('rejected' in pickDevice([device], selection))
 }
 
 export class Registry {

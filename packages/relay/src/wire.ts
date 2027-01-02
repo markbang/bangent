@@ -5,6 +5,11 @@ export type Storage = { id: string; kind: 'volume'; quotaBytes: number; readOnly
 export type Profile = { name: string; platform: string; arch: string; executor?: 'host' | 'docker'; environment?: boolean; piHome?: boolean; gpu: boolean; storage: Array<Storage> }
 export type Selection = { nodeId: string | null; gpu: boolean; storage: Array<string> }
 export type RunInput = { project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
+// Only definite pre-dispatch failures. An RPC exception is not proof the command didn't run.
+export type Rejection = {
+  rejected: 'invalid-input' | 'job-conflict' | 'unpaired' | 'selection' | 'offline' | 'busy' | 'gpu' | 'storage'
+    | 'home-version' | 'environment-version' | 'home-unavailable' | 'environment-unavailable'
+}
 export type Job = {
   jobId: string
   project: string

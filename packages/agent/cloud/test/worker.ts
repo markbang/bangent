@@ -64,13 +64,20 @@ export class ComputerDO extends DurableObject implements Computer {
     await this.ctx.storage.put(`file:${path}`, data)
   }
   async start(input: { jobId: string; command: string }) {
+    if (input.command === 'legacy-node') {return { rejected: 'home-version' }}
+    if (input.command === 'unconfirmed') {throw new Error('private RPC details')}
     if (await this.ctx.storage.get(input.jobId)) {throw new Error('Duplicate dispatch')}
-    const state = { state: input.command === 'delayed' || input.command === 'hang' ? 'running' : 'succeeded', command: input.command, exitCode: 0, output: `Ran ${input.command}` }
+    const watching = input.command === 'long-running'
+    const state = { state: watching || input.command === 'delayed' || input.command === 'hang' ? 'running' : 'succeeded', command: input.command, exitCode: 0, output: `Ran ${input.command}`, watching }
     await this.ctx.storage.put(input.jobId, state)
+    if (input.command === 'lost-ack') {throw new Error('Lost acknowledgement')}
     return state
   }
   async status(id: string) {
-    const job = await this.ctx.storage.get<{ state: string; command: string }>(id)
+    const job = await this.ctx.storage.get<{ state: string; command: string; observed?: boolean }>(id)
+    if (job?.command === 'long-running' && job.state === 'running') {
+      await this.ctx.storage.put(id, { ...job, observed: true, state: job.observed ? 'succeeded' : 'running' })
+    }
     if (job?.command === 'delayed') {await this.ctx.storage.put(id, { ...job, state: 'succeeded' })}
     return job ?? null
   }
@@ -98,6 +105,7 @@ export default {
     if (path === '/rail') {return env.COMPUTER.getByName('owner').fetch(request)}
     const [, , , id, op] = path.split('/')
     const runtime = env.RUNTIMES.getByName(id)
+    if (op === 'wake-job') {await runtime.jobEnded((await request.json<{ jobId: string }>()).jobId); return Response.json(true)}
     if (op === 'summarize') {return Response.json(await runtime.summarize('private memory excerpt') ?? null)}
     if (op === 'workbench') {return Response.json(await runtime.workbench())}
     if (op === 'branch') {return Response.json(await runtime.branch(new URL(request.url).searchParams.get('id') ?? undefined))}

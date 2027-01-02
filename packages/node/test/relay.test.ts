@@ -83,7 +83,7 @@ async function fixture() {
     assert(value && typeof value === 'object' && 'code' in value && typeof value.code === 'string')
     return value.code
   }
-  async function machine(config: Config = defaults, legacy = false) {
+  async function machine(config: Config = defaults, missing?: 'environment' | 'piHome') {
     const home = await mkdtemp(join(root, 'home-'))
     const code = await issue()
     await pair(home, origin, code)
@@ -92,7 +92,7 @@ async function fixture() {
     const start = () => {
       const runner = new Runner(home, docker, new Storage(home, config))
       const hello = profile(config)
-      if (legacy) { delete hello.environment }
+      if (missing) { delete hello[missing] }
       const client = new NodeClient(auth, hello, runner)
       const controller = new AbortController()
       clients.push(controller)
@@ -166,14 +166,48 @@ test('pairing is single-use; token stays private and revocation cuts off live an
   expect(await env.json('/api/nodes')).toMatchObject({ nodes: [], selection: { nodeId } })
 }, 20_000)
 
+test('Home mounting distinguishes a legacy node, a busy compatible node and a failed Home read before launch', async () => {
+  await using env = await fixture()
+  const rejection = async (id: string, nodeId?: string) => {
+    const response = await env.api('/start', { ...input(id), nodeId })
+    expect(response.status).toBe(409)
+    expect((await env.api(`/api/nodes/jobs/${id}`)).status).toBe(404)
+    return response.json()
+  }
+  expect(await rejection('empty')).toEqual({ rejected: 'unpaired' })
+  const old = await env.machine(defaults, 'piHome')
+  expect(await env.json('/api/nodes')).toMatchObject({ nodes: [{ online: true, busy: false, piHome: false }] })
+  await env.json('/mount', { enabled: true })
+  expect(await rejection('legacy')).toEqual({ rejected: 'home-version' })
+  const current = await env.machine()
+  expect(await rejection('pinned-old', old.auth.nodeId)).toEqual({ rejected: 'home-version' })
+  await env.json('/start', input('capable'))
+  await eventually(() => current.docker.starts.length === 1)
+  expect(await rejection('occupied')).toEqual({ rejected: 'busy' })
+  current.docker.codes.set(current.docker.starts[0].name, 0)
+  await env.completed('capable')
+  current.controller.abort()
+  await current.task
+  await eventually(async () => JSON.stringify(await env.json('/api/nodes')).includes('"online":false'))
+  expect(await rejection('disconnected', current.auth.nodeId)).toEqual({ rejected: 'offline' })
+  await env.json('/mount', { enabled: null })
+  expect(await rejection('read-failure')).toEqual({ rejected: 'home-unavailable' })
+  expect(old.docker.starts).toHaveLength(0)
+  await env.json('/mount', { enabled: false })
+  await env.json('/start', input('without-mount'))
+  await eventually(() => old.docker.starts.length === 1)
+  old.docker.codes.set(old.docker.starts[0].name, 0)
+  await env.completed('without-mount')
+}, 20_000)
+
 test('owner variables follow new jobs across projects and devices, never receipts or incompatible nodes', async () => {
   await using env = await fixture()
-  const old = await env.machine(defaults, true)
+  const old = await env.machine(defaults, 'environment')
   const legacy = { nodeId: old.auth.nodeId }
   const saved = { EXAMPLE_TOKEN: 'fixture-unquoted=$a&b' }
   await env.save(saved)
   expect(await env.json('/api/nodes')).toMatchObject({ nodes: [{ environment: false }] })
-  expect((await env.api('/start', input('no-capable-node'))).status).toBe(409)
+  expect(await (await env.api('/start', input('no-capable-node'))).json()).toEqual({ rejected: 'environment-version' })
   const first = await env.machine()
   expect((await env.api('/start', { ...input('pinned'), ...legacy })).status).toBe(409)
   const initial = { ...input('auto'), environment: { FROM_TOOL: 'ignored' } }
@@ -201,7 +235,7 @@ test('owner variables follow new jobs across projects and devices, never receipt
 
   await env.save(null)
   expect(await env.json('/start', job)).toMatchObject({ state: 'succeeded' })
-  expect((await env.api('/start', input('rpc-failed'))).status).toBe(409)
+  expect(await (await env.api('/start', input('rpc-failed'))).json()).toEqual({ rejected: 'environment-unavailable' })
   for (const variables of [{ BASH_ENV: 'file' }, { EXAMPLE_TOKEN: '' }, Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`X${i}`, 'v']))]) {
     await env.save(variables)
     expect((await env.api('/start', input('invalid'))).status).toBe(409)
