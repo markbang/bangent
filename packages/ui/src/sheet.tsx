@@ -52,6 +52,10 @@ const styles = create({
     color: color.ink,
     outline: 'none',
   },
+  navigation: {
+    width: 'min(23rem, 91vw)', paddingInline: space.lg, paddingBlockStart: `calc(${space.lg} + env(safe-area-inset-top))`,
+    paddingBlockEnd: `calc(${space.md} + env(safe-area-inset-bottom))`, gap: space.md,
+  },
   start: { borderInlineEndWidth: border.hairline },
   end: { borderInlineStartWidth: border.hairline },
   header: {
@@ -171,7 +175,7 @@ export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, 
     <Drawer side={side} open={open} onOpenChange={onOpenChange ? change : undefined} onOpenChangeComplete={onOpenChangeComplete} physics={navigation ? navigationPhysics : undefined} preventEdgeSwipe>
       <DrawerTrigger ref={opener} data-testid={testIds.trigger} onKeyDown={onToggleKeyDown} render={trigger ?? <Button>{triggerLabel}</Button>} />
       <DrawerBackdrop ref={backdrop} className={cx(styles.backdrop)} />
-      <DrawerContent ref={popup} data-testid={testIds.popup} className={cx(styles.popup, side === 'start' ? styles.start : styles.end)}>
+      <DrawerContent ref={popup} data-testid={testIds.popup} className={cx(styles.popup, navigation && styles.navigation, side === 'start' ? styles.start : styles.end)}>
         <div className={cx(styles.content)}>
           <div className={cx(styles.header)}>
             <DrawerTitle className={cx(styles.title)}>{title}</DrawerTitle>

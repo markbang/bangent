@@ -8,8 +8,8 @@ import type {
   ProjectBrief,
   WorkspaceInfo,
 } from '@bangent/protocol'
-import { Button, CheckItem, ChoiceSelect, Disclosure, Textarea } from '@bangent/ui'
-import { border, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, CheckItem, ChoiceSelect, Disclosure, Icon, IconButton, Textarea, TextInput, SegmentedControl } from '@bangent/ui'
+import { color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useState } from 'react'
 import { api } from '../api'
@@ -20,7 +20,18 @@ const styles = create({
   stack: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.sm, overflowWrap: 'anywhere' },
   row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: space.sm },
   name: { flexGrow: 1, textAlign: 'start', whiteSpace: 'normal', minWidth: 0, overflowWrap: 'anywhere' },
-  section: { borderTopWidth: border.hairline, borderTopStyle: 'solid', borderTopColor: color.hairline, paddingBlock: space.sm },
+  item: { whiteSpace: 'normal', paddingBlock: space.md, color: color.ink, gap: space.md },
+  title: { display: 'block', fontSize: type.bodySize, fontWeight: type.controlWeight },
+  detail: { display: 'block', marginBlockStart: space.xs, fontWeight: 'normal' },
+  status: { display: 'inline-flex', alignItems: 'center', flexShrink: 0, gap: space.sm },
+  dot: { display: 'block', width: size.dot, height: size.dot, borderRadius: radius.pill, backgroundColor: color.ink3 },
+  online: { backgroundColor: color.ok },
+  running: { backgroundColor: color.ember },
+  list: { margin: 0, display: 'grid', gap: space.lg, paddingBlock: space.lg },
+  value: { margin: 0, textAlign: 'end' },
+  tabs: { marginBottom: space.md },
+  toolbar: { display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap', marginBottom: space.md },
+  leading: { marginInlineEnd: 'auto' },
   note: {
     color: color.ink2,
     fontSize: type.captionSize,
@@ -34,6 +45,7 @@ const styles = create({
   inset: { paddingBlock: space.md },
 })
 const { computer } = api
+const platform = (item: Device) => [item.platform, item.arch, item.gpu && 'GPU'].filter(Boolean).join(' · ')
 const label = (node: Device) => `${node.name} · ${node.id.slice(0, 6)}`
 function bytes(n: number) {
   const unit = n < 1024 ? 0 : Math.min(4, Math.floor(Math.log2(n) / 10))
@@ -106,7 +118,10 @@ function PairCode({ pairing, close }: { pairing: Pairing; close: () => void }) {
   )
 }
 
-export function ComputerSettings({ needsEnvironment, needsHome, onHomeUnsupported }: {
+export function ComputerSettings({ section, target, select, needsEnvironment, needsHome, onHomeUnsupported }: {
+  section: string
+  target: string | undefined
+  select: (id?: string) => void
   needsEnvironment: boolean
   needsHome: boolean
   onHomeUnsupported: (unsupported: boolean) => void
@@ -115,6 +130,7 @@ export function ComputerSettings({ needsEnvironment, needsHome, onHomeUnsupporte
   const { run, busy, alert } = useAction()
   const [data, setData] = useState<{ info: ComputerInfo; nodes: Array<Device> }>()
   const [pairing, setPairing] = useState<Pairing>()
+  const [query, setQuery] = useState('')
   const [remove, setRemove] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [notice, setNotice] = useState('')
@@ -173,135 +189,141 @@ export function ComputerSettings({ needsEnvironment, needsHome, onHomeUnsupporte
   function revoke(id: string) {
     void run(async () => {
       await computer.revoke(id)
+      select()
       setRemove('')
       setRefresh((n) => n + 1)
     })
   }
-  return (
-    <div {...props(styles.stack)}>
-      <div {...props(styles.row)}>
-        <div>
-          {info && (
-            <p {...props(styles.note)}>
-              {t('computer.storage', {
-                files: bytes(info.projects.reduce((sum, p) => sum + p.bytes, 0)),
-                attachments: bytes(info.attachments),
-              })}
-            </p>
-          )}
-          {nodes.length > 0 && (
-            <p {...props(styles.note)}>
-              {t('computer.capacity', { online: capacity(nodes.filter((n) => n.online)), total: capacity(nodes) })}
-            </p>
-          )}
+  const refreshAction = <IconButton name="rotate-ccw" label={t('follow.refresh')} onClick={() => setRefresh(n => n + 1)} />
+  const messages = <>{notice && <p role="status" {...props(styles.note)}>{notice}</p>}{alert}</>
+  if (!info) {return <div {...props(styles.row)}>{notice ? messages : t('common.loading')}{refreshAction}</div>}
+  const node = section === 'devices' ? nodes.find(item => item.id === target) : undefined
+  const storage = section === 'storage'
+  const project = section === 'projects' || storage ? info.projects.find(item => item.id === target) : undefined
+  const back = <Button variant="quiet" style={styles.leading} onClick={() => {setRemove(''); select()}}>
+    <Icon name="arrow-left" />{t(node ? 'settings.devices' : storage ? 'settings.storage' : 'settings.projects')}
+  </Button>
+  const status = (item: Device) => <span {...props(styles.status, styles.note)}>
+    <span {...props(styles.dot, item.online && (item.busy ? styles.running : styles.online))} />
+    {t(!item.online ? 'computer.offline' : item.busy ? 'computer.busy' : 'computer.online')}
+  </span>
+  const mode = (item: Device) => item.executor === 'host' ? t('computer.host') : item.executor && 'Docker'
+  const upgradeFor = (item: Device) => needsHome && !item.piHome ? 'computer.homeUpgrade'
+    : needsEnvironment && !item.environment ? 'environment.upgrade' : undefined
+  const support = (flag: boolean | undefined) => t(flag ? 'settings.supported' : 'settings.unsupported')
+  if (node) {
+    const placed = info.projects.some(item => item.tiers.some(tier => tier.node === node.id))
+    const upgrade = upgradeFor(node)
+    const facts = [
+      [t('settings.platform'), platform(node)], [t('settings.access'), mode(node)],
+      [t('settings.tasks'), node.online && node.running !== undefined && (node.slots === null || node.slots === undefined
+        ? t('activity.count', { used: node.running }) : t('activity.slots', { used: node.running, total: node.slots }))],
+      ['Runtime', node.runtime ? `v${node.runtime.version} · ${node.runtime.build.toUpperCase()} · ${node.runtime.channel}` : t('activity.legacy')],
+      [t('settings.capacity'), capacity([node])], [t('settings.environment'), support(node.environment)],
+      [t('pi.mount'), support(node.piHome)],
+    ] as const
+    return <div {...props(styles.stack)}>
+      <div {...props(styles.toolbar)}>{back}{refreshAction}</div>
+      <div {...props(styles.row)}><h3 {...props(page.heading)}>{label(node)}</h3>{status(node)}</div>
+      <dl {...props(styles.list)}>{facts.map(([title, value]) => value && <div key={title} {...props(styles.row)}>
+        <dt {...props(styles.note)}>{title}</dt><dd {...props(styles.value)}>{value}</dd>
+      </div>)}</dl>
+      {node.runtime && <p {...props(styles.note)}>
+        {node.runtime.launcher && `CLI ${node.runtime.launcher} · `}Protocol {node.runtime.protocol} · {t('activity.capabilities')}: {Object.entries(node.runtime.capabilities).map(([key, revision]) => `${key} v${revision}`).join(', ')}
+      </p>}
+      {node.metrics && <p {...props(styles.note)}>CPU {node.metrics.cpu}% · {t('activity.memory')} {bytes(node.metrics.used)} / {bytes(node.metrics.total)}</p>}
+      {upgrade && node.platform && <p role="status" {...props(styles.note, styles.alert)}>{t(upgrade)}</p>}
+      {placed && <p {...props(styles.note)}>{t('computer.inUse')}</p>}
+      {remove === node.id && (
+        <div {...props(styles.row)}>
+          <span>{t('computer.revokeCheck', { name: node.name })}</span>
+          <Button variant="quiet" onClick={() => setRemove('')}>
+            {t('common.cancel')}
+          </Button>
+          <Button disabled={busy || node.busy || placed} onClick={() => revoke(node.id)}>
+            {t('computer.revoke')}
+          </Button>
         </div>
-        <Button variant="quiet" onClick={() => setRefresh((n) => n + 1)}>
-          {t('follow.refresh')}
-        </Button>
-      </div>
-      {info && !nodes.length && <p {...props(styles.note)}>{t('computer.empty')}</p>}
-      {nodes.map((node) => {
-        const upgrade = needsHome && !node.piHome ? 'computer.homeUpgrade'
-          : needsEnvironment && !node.environment ? 'environment.upgrade' : undefined
-        const placed = info?.projects.some((project) => project.tiers.some((tier) => tier.node === node.id))
-        return (
-          <div key={node.id} {...props(styles.stack, styles.section)}>
-            <div {...props(styles.row)}>
-              <div>
-                {label(node)}
-                <p {...props(styles.note)}>
-                  {[
-                    t(!node.online ? 'computer.offline' : node.busy ? 'computer.busy' : 'computer.online'),
-                    node.online && node.slots !== undefined && (node.slots === null
-                      ? t('activity.count', { used: node.running ?? 0 })
-                      : t('activity.slots', { used: node.running ?? 0, total: node.slots })),
-                    node.executor === 'host' ? t('computer.host') : node.executor && 'Docker',
-                    node.runtime ? `Runtime ${node.runtime.version} · ${node.runtime.build.toUpperCase()} · ${node.runtime.channel}` : t('activity.legacy'),
-                    node.platform,
-                    node.arch,
-                    node.gpu && 'GPU',
-                    capacity([node]),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </p>
-              </div>
-              {remove !== node.id && (
-                <Button variant="quiet" disabled={busy || node.busy || placed} onClick={() => setRemove(node.id)}>
-                  {t('computer.revoke')}
-                </Button>
-              )}
-            </div>
-            {node.runtime && <p {...props(styles.note)}>
-              {node.runtime.launcher && `CLI ${node.runtime.launcher} · `}Protocol {node.runtime.protocol} · {t('activity.capabilities')}: {Object.entries(node.runtime.capabilities).map(([key, revision]) => `${key} v${revision}`).join(', ')}
-            </p>}
-            {node.metrics && <p {...props(styles.note)}>CPU {node.metrics.cpu}% · {t('activity.memory')} {bytes(node.metrics.used)} / {bytes(node.metrics.total)}</p>}
-            {upgrade && node.platform && <p role="status" {...props(styles.note, styles.alert)}>{t(upgrade)}</p>}
-            {placed && <p {...props(styles.note)}>{t('computer.inUse')}</p>}
-            {remove === node.id && (
-              <div {...props(styles.row)}>
-                <span>{t('computer.revokeCheck', { name: node.name })}</span>
-                <Button variant="quiet" onClick={() => setRemove('')}>
-                  {t('common.cancel')}
-                </Button>
-                <Button disabled={busy || node.busy || placed} onClick={() => revoke(node.id)}>
-                  {t('computer.revoke')}
-                </Button>
-              </div>
-            )}
-          </div>
-        )
-      })}
-      {pairing ? (
-        <PairCode pairing={pairing} close={() => setPairing(undefined)} />
-      ) : (
-        <Button
-          variant="fill"
-          style={styles.button}
-          disabled={busy || !info}
-          onClick={() =>
-            void run(async () => {
-              setNotice('')
-              setPairing(await computer.pair())
-            })
-          }
-        >
-          {t('computer.pair')}
-        </Button>
       )}
-      {notice && (
-        <p role="status" {...props(styles.note)}>
-          {notice}
-        </p>
-      )}
-      {alert}
-      {info?.projects.map((project) => (
-        <div key={project.id} {...props(styles.section)}>
-          <Disclosure
-            trigger={
-              <>
-                <span {...props(styles.name)}>{project.name}</span>
-                <span {...props(styles.note)}>
-                  {t('computer.workspace', { files: project.files, bytes: bytes(project.bytes), version: project.version })}
-                </span>
-              </>
-            }
-          >
-            <ProjectSettings project={project} s3={info.s3} refresh={refresh} changed={() => setRefresh((n) => n + 1)} />
-          </Disclosure>
-        </div>
-      ))}
+      {remove !== node.id && <Button variant="quiet" style={[styles.button, styles.alert]} disabled={busy || node.busy || placed} onClick={() => setRemove(node.id)}>
+        {t('computer.revoke')}
+      </Button>}
+      {messages}
     </div>
-  )
+  }
+  if (section === 'devices') {
+    return <div {...props(styles.stack)}>
+      <div {...props(styles.toolbar)}>
+        <span {...props(styles.note, styles.leading)}>{t('settings.devicesCount', { online: nodes.filter(item => item.online).length, total: nodes.length })}</span>
+        {refreshAction}
+        {!pairing && <Button variant="fill" disabled={busy} onClick={() => void run(async () => {
+          setNotice('')
+          setPairing(await computer.pair())
+        })}><Icon name="plus" tone="inherit" />{t('computer.pair')}</Button>}
+      </div>
+      {pairing && <PairCode pairing={pairing} close={() => setPairing(undefined)} />}
+      {!nodes.length && <p {...props(styles.note)}>{t('computer.empty')}</p>}
+      {nodes.map(item => {
+        const upgrade = upgradeFor(item)
+        return <Button key={item.id} block variant="quiet" style={styles.item} onClick={() => select(item.id)}>
+        <Icon name="monitor" size={20} />
+        <span {...props(styles.name)}>
+          <span {...props(styles.title)}>{item.name}</span>
+          <span {...props(styles.note, styles.detail)}>{[platform(item), mode(item), item.runtime && `v${item.runtime.version}`].filter(Boolean).join(' · ')}</span>
+          {item.platform && upgrade && <span {...props(styles.detail, styles.note, styles.alert)}>{t(upgrade)}</span>}
+        </span>
+        {status(item)}<Icon name="chevron-right" />
+      </Button>})}
+      {messages}
+    </div>
+  }
+  if (project) {
+    return <div {...props(styles.stack)}>
+      <div {...props(styles.toolbar)}>{back}{refreshAction}</div>
+      <h3 {...props(page.heading)}>{project.name}</h3>
+      <ProjectSettings key={project.id} project={project} storage={storage} s3={info.s3} refresh={refresh} changed={() => setRefresh(n => n + 1)} />
+      {messages}
+    </div>
+  }
+  const projects = info.projects.filter(item => item.name.toLowerCase().includes(query.trim().toLowerCase()))
+  return <div {...props(styles.stack)}>
+    {storage && <>
+      <p {...props(styles.note)}>{t('computer.storage', {
+        files: bytes(info.projects.reduce((sum, item) => sum + item.bytes, 0)), attachments: bytes(info.attachments),
+      })}</p>
+      <p {...props(styles.note)}>{t('computer.capacity', { online: capacity(nodes.filter(item => item.online)), total: capacity(nodes) })}</p>
+      {nodes.some(item => item.storage.length > 0) && <Disclosure trigger={t('settings.volumes')}>
+        {nodes.flatMap(item => item.storage.map(store => <p key={`${item.id}:${store.id}`} {...props(styles.note)}>
+          {item.name} · {store.id} · {store.kind === 'volume' ? bytes(store.quotaBytes) : t(store.readOnly ? 'computer.read' : 'computer.write')}
+        </p>))}
+      </Disclosure>}
+      <h3 {...props(page.heading, styles.inset)}>{t('settings.projectStorage')}</h3>
+    </>}
+    <div {...props(styles.toolbar)}>
+      <div {...props(styles.name)}><TextInput hideLabel label={t('nav.searchProjects')} placeholder={t('nav.searchProjects')} value={query} onChange={event => setQuery(event.target.value)} /></div>
+      {refreshAction}
+    </div>
+    {!projects.length && <p {...props(styles.note)}>{t(query ? 'nav.noMatchingProjects' : 'settings.noProjects')}</p>}
+    {projects.map(item => <Button key={item.id} block variant="quiet" style={styles.item} onClick={() => select(item.id)}>
+      <Icon name={item.isHome ? 'home' : 'folder'} size={20} />
+      <span {...props(styles.name)}><span {...props(styles.title)}>{item.name}</span>
+        <span {...props(styles.note, styles.detail)}>{t('computer.workspace', { files: item.files, bytes: bytes(item.bytes), version: item.version })}</span>
+      </span>
+      <Icon name="chevron-right" />
+    </Button>)}
+    {messages}
+  </div>
 }
 
 function ProjectSettings({
   project,
+  storage,
   s3,
   refresh,
   changed,
 }: {
   project: WorkspaceInfo
+  storage: boolean
   s3: boolean
   refresh: number
   changed: () => void
@@ -312,6 +334,7 @@ function ProjectSettings({
   const [brief, setBrief] = useState<ProjectBrief>()
   const [failed, setFailed] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [tab, setTab] = useState(storage ? 'storage' : 'general')
   const { id } = project
   useEffect(() => {
     const abort = new AbortController()
@@ -350,8 +373,11 @@ function ProjectSettings({
   }
   return (
     <div {...props(styles.stack, styles.inset)}>
-      <span {...props(page.mono, styles.note)}>{id}</span>
-      {nodes.length > 0 && (
+      <span id="project-settings" {...props(page.mono, styles.note)}>{id}</span>
+      <SegmentedControl labelledBy="project-settings" style={styles.tabs} wrap value={tab} onChange={value => { setTab(value); setSaved(false) }}
+        options={[{ value: 'general', label: t('settings.general') }, { value: 'runtime', label: t('settings.devices') }, { value: 'storage', label: t('settings.storage') }]} />
+      {tab === 'runtime' && !nodes.length && <p {...props(styles.note)}>{t('computer.empty')}</p>}
+      {tab === 'runtime' && nodes.length > 0 && (
         <>
           <ChoiceSelect
             label={t('computer.device')}
@@ -388,7 +414,7 @@ function ProjectSettings({
           ))}
         </>
       )}
-      {devices.jobs
+      {tab === 'runtime' && devices.jobs
         .filter((job) => ['queued', 'starting', 'running', 'stopping'].includes(job.state))
         .map((job) => (
           <div key={job.jobId} {...props(styles.row)}>
@@ -408,6 +434,7 @@ function ProjectSettings({
             </Button>
           </div>
         ))}
+      {tab === 'general' && <>
       <span>{t('computer.brief')}</span>
       <Textarea
         aria-label={t('computer.brief')}
@@ -419,15 +446,14 @@ function ProjectSettings({
           setSaved(false)
         }}
       />
-      <div {...props(styles.row)}>
-        <Button
+      </>}
+      {(tab === 'general' || (tab === 'runtime' && nodes.length > 0)) && <div {...props(styles.row)}>
+        <Button variant="fill"
           disabled={busy}
           onClick={() =>
             void run(async () => {
-              if (nodes.length) {
-                await computer.select(id, selection)
-              }
-              setBrief(await computer.saveBrief(id, brief))
+              if (tab === 'runtime') {await computer.select(id, selection)}
+              else {setBrief(await computer.saveBrief(id, brief))}
               setSaved(true)
             })
           }
@@ -439,8 +465,14 @@ function ProjectSettings({
             {t('computer.saved')}
           </span>
         )}
-      </div>
+      </div>}
       {alert}
+      {tab === 'storage' && <>
+      <p {...props(styles.note)}>{t('computer.workspace', { files: project.files, bytes: bytes(project.bytes), version: project.version })}</p>
+      {project.tiers.map(tier => <div key={`${tier.kind}:${tier.node}:${tier.storage}`} {...props(styles.row)}>
+        <span>{[tier.kind, nodes.find(n => n.id === tier.node)?.name, tier.storage].filter(Boolean).join(' · ')}</span>
+        <span {...props(page.mono)}>{bytes(tier.bytes)}</span>
+      </div>)}
       {project.files > 0 && (
         <Disclosure inline trigger={t('computer.move')}>
           <MoveFiles project={id} nodes={nodes} s3={s3} changed={changed} refresh={refresh} />
@@ -460,6 +492,7 @@ function ProjectSettings({
           ))}
         </Disclosure>
       )}
+      </>}
     </div>
   )
 }

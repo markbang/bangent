@@ -1,7 +1,7 @@
 import { providerApis, providerBase, validProviderHeader, validProviderModel } from '@bangent/protocol'
 import type { ManagedProvider, ProviderApi, ProviderDraft, SettingsView } from '@bangent/protocol'
 import { ApiError } from '@bangent/sdk'
-import { Button, ChoiceSelect, Combobox, Textarea, TextInput, focusRing } from '@bangent/ui'
+import { Button, ChoiceSelect, Combobox, Icon, Menu, Textarea, TextInput, focusRing } from '@bangent/ui'
 import { border, breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
@@ -14,6 +14,7 @@ const styles = create({
   stack: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.md, overflowWrap: 'anywhere' },
   field: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.xs },
   row: { display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' },
+  action: { flex: '1 1 12rem', gap: space.md, color: color.ink, whiteSpace: 'normal', overflowWrap: 'anywhere', paddingBlock: space.sm },
   between: { justifyContent: 'space-between' },
   entry: {
     borderBottomWidth: border.hairline,
@@ -394,54 +395,35 @@ export function ProviderSettings({ settings, onChange }: { settings: SettingsVie
   }
   return (
     <div {...props(styles.stack)}>
-      {settings.providers.map((provider) => {
+      <div {...props(styles.row, styles.between)}>
+        <Button variant="fill" disabled={removing} onClick={() => edit('new')}><Icon name="plus" tone="inherit" />{t('provider.add')}</Button>
+      </div>
+      {settings.providers.map(provider => {
         const name = provider.managed ? provider.config.name : provider.id
-        return (
-          <div key={provider.id} {...props(styles.row, styles.entry)}>
-            <div {...props(styles.name)}>
-              <span {...props(styles.label)}>{name}</span>
-              <p {...props(styles.note)}>
-                {provider.managed ? `${protocols[provider.config.api]} · ${provider.config.baseUrl}` : t('provider.secret')}
-              </p>
-            </div>
-            {provider.managed &&
-              (confirm === provider.id ? (
-                <div {...props(styles.field)}>
-                  <p {...props(styles.note)}>{t('provider.confirm', { name })}</p>
-                  <div {...props(styles.row)}>
-                    <Button disabled={removing} onClick={() => setConfirm('')}>
-                      {t('common.cancel')}
-                    </Button>
-                    <Button variant="quiet" style={styles.error} disabled={removing} onClick={() => void remove(provider)}>
-                      {t('common.delete')}
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <Button
-                    variant="quiet"
-                    aria-label={`${t('common.edit')} ${name}`}
-                    disabled={removing}
-                    onClick={() => edit(provider)}
-                  >
-                    {t('common.edit')}
-                  </Button>
-                  <Button
-                    variant="quiet"
-                    aria-label={`${t('common.delete')} ${name}`}
-                    disabled={removing}
-                    onClick={() => {
-                      setNotice('')
-                      setConfirm(provider.id)
-                    }}
-                  >
-                    {t('common.delete')}
-                  </Button>
-                </>
-              ))}
-          </div>
-        )
+        const description = <span {...props(styles.name)}>
+          <span {...props(styles.label)}>{name}</span>
+          <span {...props(styles.note)}>{provider.managed ? ` · ${protocols[provider.config.api]}` : ` · ${t('provider.secret')}`}</span>
+        </span>
+        return <div key={provider.id} {...props(styles.row, styles.entry)}>
+          {provider.managed ? <>
+            <Button block variant="quiet" style={styles.action} aria-label={`${t('common.edit')} ${name}`}
+              disabled={removing} onClick={() => edit(provider)}>
+              <Icon name="plug" />{description}
+              <span {...props(styles.note)}>{t('settings.providerCount', { count: provider.config.models.length })}</span>
+              <Icon name="chevron-right" />
+            </Button>
+            <Menu align="end" trigger={<Button variant="quiet" disabled={removing} aria-label={`${t('settings.more')}: ${name}`}><Icon name="more-horizontal" /></Button>}
+              items={[{ label: t('common.delete'), icon: 'trash', tone: 'danger' }]}
+              onSelect={() => {setNotice(''); setConfirm(provider.id)}} />
+            {confirm === provider.id && <div {...props(styles.field)}>
+              <p {...props(styles.note)}>{t('provider.confirm', { name })}</p>
+              <div {...props(styles.row)}>
+                <Button disabled={removing} onClick={() => setConfirm('')}>{t('common.cancel')}</Button>
+                <Button variant="quiet" style={styles.error} disabled={removing} onClick={() => void remove(provider)}>{t('common.delete')}</Button>
+              </div>
+            </div>}
+          </> : description}
+        </div>
       })}
       {error && (
         <p role="alert" {...props(styles.note, styles.error)}>
@@ -449,9 +431,6 @@ export function ProviderSettings({ settings, onChange }: { settings: SettingsVie
         </p>
       )}
       <div {...props(styles.row, styles.between)}>
-        <Button disabled={removing} onClick={() => edit('new')}>
-          {t('provider.add')}
-        </Button>
         {notice && (
           <div role="status" {...props(styles.row)}>
             <span {...props(styles.note)}>{notice}</span>

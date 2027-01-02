@@ -32,6 +32,21 @@ const expected = [
   'archive-restore',
   'chart',
   'command',
+  'chevron-right',
+  'file',
+  'file-code',
+  'image',
+  'expand',
+  'collapse',
+  'monitor',
+  'database',
+  'box',
+  'plug',
+  'puzzle',
+  'terminal',
+  'pulse',
+  'home',
+  'history',
 ]
 
 describe('icon set', () => {

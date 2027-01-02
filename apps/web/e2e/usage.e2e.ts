@@ -3,8 +3,9 @@ import type { UsageReport } from '@bangent/protocol'
 
 test('the rail opens usage: a year of days in one tab stop that arrows move through', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('button', { name: 'Usage', exact: true }).first().click()
-  await expect(page).toHaveURL(/\/usage$/)
+  await page.getByTestId('workspace-actions').click()
+  await page.getByRole('menuitem', { name: 'Usage', exact: true }).click()
+  await expect(page).toHaveURL(/\/settings\?section=usage$/)
   const heatmap = page.getByRole('group', { name: 'Tokens per day' })
   const today = heatmap.locator('button[tabindex="0"]')
   await expect(today).toHaveCount(1)

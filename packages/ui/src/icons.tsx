@@ -1,5 +1,6 @@
 import { create, props as stylexProps, when } from '@stylexjs/stylex'
 import {
+  ChevronRight, FileText, FileCode, Image, Maximize2, Minimize2, Monitor, Database, Box, Plug, Puzzle, Terminal, Activity, House, History,
   Archive, ArchiveArrowUp, ArrowDown, ChartColumn, Command, ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Copy, Download, Ellipsis, Folder,
   LoaderCircle, Moon, PanelLeft, PanelRight, Paperclip, Pencil, Play, Plus,
   RotateCcw, Search, Share2, SlidersHorizontal, Square, Sun, Trash2, X,
@@ -44,6 +45,21 @@ const icons = {
   'archive-restore': ArchiveArrowUp,
   chart: ChartColumn,
   command: Command,
+  'chevron-right': ChevronRight,
+  'file': FileText,
+  'file-code': FileCode,
+  'image': Image,
+  'expand': Maximize2,
+  'collapse': Minimize2,
+  'monitor': Monitor,
+  'database': Database,
+  'box': Box,
+  'plug': Plug,
+  'puzzle': Puzzle,
+  'terminal': Terminal,
+  'pulse': Activity,
+  'home': House,
+  'history': History,
 } satisfies Record<IconName, LucideIcon>
 
 export type IconSize = 16 | 20

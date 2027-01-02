@@ -108,6 +108,22 @@ function UsageTable({ id, title, column, rows }: { id: string; title: string; co
 const projectName = (project: string, root: string | undefined) => (project === '.' ? (root?.split('/').filter(Boolean).at(-1) ?? project) : project)
 
 export function UsagePage() {
+  const { t } = useI18n()
+  return (
+    <main data-testid="usage-page" {...props(page.column, page.document)}>
+      <header {...props(page.header, styles.header)}>
+        <h1 {...props(page.title)}>{t('common.usage')}</h1>
+        <Link to="/" {...props(page.link, focusRing.ring)}>
+          {t('common.backToChat')}
+        </Link>
+      </header>
+
+      <UsageContent />
+    </main>
+  )
+}
+
+export function UsageContent() {
   const { t, locale } = useI18n()
   const [report, setReport] = useState<UsageReport>()
   const [root, setRoot] = useState<string>()
@@ -138,14 +154,7 @@ export function UsagePage() {
   ]
 
   return (
-    <main data-testid="usage-page" aria-busy={!report && !error} {...props(page.column, page.document)}>
-      <header {...props(page.header, styles.header)}>
-        <h1 {...props(page.title)}>{t('common.usage')}</h1>
-        <Link to="/" {...props(page.link, focusRing.ring)}>
-          {t('common.backToChat')}
-        </Link>
-      </header>
-
+    <div aria-busy={!report && !error}>
       <section aria-labelledby="usage-year" {...props(styles.section)}>
         <h2 id="usage-year" {...props(page.heading)}>{t('usageReport.lastYear')}</h2>
         {!report && !error ? (
@@ -188,6 +197,6 @@ export function UsagePage() {
           rows={report.projects.map((project) => ({ key: project.project, name: projectName(project.project, root), totals: project }))}
         />
       )}
-    </main>
+    </div>
   )
 }

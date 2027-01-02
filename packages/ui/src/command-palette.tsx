@@ -37,6 +37,7 @@ export interface CommandPaletteProps {
   emptyText: string
   groups: ReadonlyArray<PaletteGroup>
   onRun: (value: string) => void
+  onQueryChange?: (query: string) => void
 }
 
 const styles = create({
@@ -95,7 +96,7 @@ export function ariaKeyShortcuts(shortcut: string): string {
 }
 
 /** One field over every command the page offers: type what you want, Enter runs it, Escape closes. */
-export function CommandPalette({ open, onOpenChange, title, placeholder, emptyText, groups, onRun }: CommandPaletteProps) {
+export function CommandPalette({ open, onOpenChange, title, placeholder, emptyText, groups, onRun, onQueryChange }: CommandPaletteProps) {
   return (
     <SdkDialog open={open} onOpenChange={(next) => onOpenChange(next)}>
       <DialogBackdrop {...stylexProps(styles.backdrop)} />
@@ -109,7 +110,7 @@ export function CommandPalette({ open, onOpenChange, title, placeholder, emptyTe
         >
           <div {...stylexProps(focusRing.field, styles.field)}>
             <Icon name="search" tone="muted" />
-            <CommandInput aria-label={title} placeholder={placeholder} data-testid="command-input" {...stylexProps(surface.input, surface.embedded)} />
+            <CommandInput onChange={event => onQueryChange?.(event.currentTarget.value)} aria-label={title} placeholder={placeholder} data-testid="command-input" {...stylexProps(surface.input, surface.embedded)} />
           </div>
           <CommandEmpty>
             <p {...stylexProps(styles.empty)}>{emptyText}</p>

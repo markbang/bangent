@@ -1,7 +1,7 @@
 import { Button, Icon, IconButton, Menu, Popover, Spinner, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, focus, motion, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
-import { create, props, when } from '@stylexjs/stylex'
+import { create, defaultMarker, props, when } from '@stylexjs/stylex'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { useI18n } from '../i18n/locale'
@@ -45,6 +45,8 @@ export interface ConversationListProps {
   /** `pointer` is true for a click, false for Enter or Space, which keep the keyboard in the list. */
   onSelect: (id: string, pointer: boolean, project?: string) => void
   onRename: (id: string, title: string) => void
+  onArchive: (id: string) => void
+  onProjectSettings?: ((project: Project) => void) | undefined
   onRestore?: (id: string) => void
   restoringIds?: ReadonlySet<string>
   onNewSession: (project?: string) => void
@@ -82,6 +84,19 @@ const styles = create({
     flexDirection: 'column',
     gap: space.md,
     minWidth: 0,
+  },
+  pinned: { flexShrink: 0, display: 'grid', gap: space.xs },
+  day: {
+    paddingInline: size.railInset, paddingBlockStart: space.xl, paddingBlockEnd: space.xs,
+    color: color.ink3, fontSize: type.captionSize, lineHeight: type.captionLineHeight,
+    fontWeight: type.controlWeight, ':first-child': { paddingBlockStart: space.xs },
+  },
+  // Revealing the menu must not resize the row or move its title under the pointer.
+  actions: {
+    flexShrink: 0,
+    visibility: { default: 'hidden', [pointer.coarse]: 'visible', [breakpoint.stack]: 'visible' },
+    [when.ancestor(':hover')]: { visibility: 'visible' },
+    [when.ancestor(':focus-within')]: { visibility: 'visible' },
   },
   root: { flexGrow: 1, flexBasis: 0, minHeight: 0 },
   scrollWrap: { position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0 },
@@ -169,7 +184,9 @@ const styles = create({
   row: {
     boxSizing: 'border-box',
     minWidth: 0,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
+    fontWeight: 'normal',
+    minHeight: { default: size.control, [breakpoint.stack]: space.x3l, [pointer.coarse]: size.touchTarget },
   },
   currentTitle: {
     fontWeight: type.headingWeight,
@@ -421,6 +438,12 @@ function ScopePicker({ projects, counts, scope, onSelect, onNewProject }: ScopeP
   )
 }
 
+// Compare calendar days, not elapsed hours: local midnight can be 23 or 25 hours apart.
+const localDay = (time: number) => {
+  const date = new Date(time)
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000
+}
+
 export function ConversationList({
   sheet,
   projects,
@@ -445,6 +468,8 @@ export function ConversationList({
   onSelect,
   onRename,
   onRestore,
+  onArchive,
+  onProjectSettings,
   restoringIds,
   onNewSession,
   onNewProject,
@@ -543,8 +568,9 @@ export function ConversationList({
         data-archived={isArchivedRow ? 'true' : undefined}
         title={project ? `${label} — ${project}` : label}
         aria-description={current ? undefined : project}
+        aria-keyshortcuts={isArchivedRow || pending ? undefined : 'Shift+F10 ContextMenu'}
         aria-current={current ? 'page' : undefined}
-        style={[railStyles.item, styles.row, current && styles.expanded, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, selection, pressed === session.id && styles.pressed]}
+        style={[railStyles.item, styles.row, current && !!project && styles.expanded, !pending && styles.archivedRowButton, selection, pressed === session.id && styles.pressed]}
         onPointerDown={(event) => {
           if (event.isPrimary && event.pointerType === 'touch') {setPressed(session.id)}
         }}
@@ -610,13 +636,18 @@ export function ConversationList({
               onClick={() => onRestore(session.id)}
             />
           </div>
-        ) : rowButton}
+        ) : pending ? rowButton : <div {...props(styles.archivedItem, defaultMarker())}>
+          <Menu align="end" contextTrigger={rowButton}
+            trigger={<IconButton name="more-horizontal" style={styles.actions} label={`${t('nav.sessionActions')}: ${label}`} tabIndex={-1} />}
+            items={[{ label: t('nav.renameSession'), icon: 'pencil' }, { label: t('nav.archiveSession'), icon: 'archive' }]}
+            onSelect={action => action === t('nav.renameSession') ? startEditing(session) : onArchive(session.id)} />
+        </div>}
       </li>
     )
   }
 
-  const live = (
-    <div {...props(styles.column)}>
+  const pinned = (
+    <div {...props(styles.pinned)}>
       <Button block variant="quiet" data-testid="new-chat" style={railStyles.item} onClick={() => onNewSession(activeScope === allProjects ? undefined : activeScope)}>
         <Icon name="plus" />
         {t('nav.newChat')}
@@ -655,15 +686,39 @@ export function ConversationList({
             align="end"
             triggerTestId="project-actions"
             trigger={<IconButton name="more-horizontal" label={t('nav.projectActions', { name: scopeProject.name })} />}
-            items={[{ label: t('nav.deleteProject'), tone: 'danger' as const, icon: 'trash' as const }]}
-            onSelect={() => onDeleteProject(scopeProject)}
+            items={[
+              ...(onProjectSettings ? [{ label: t('settings.project'), icon: 'sliders' as const }] : []),
+              { label: t('nav.deleteProject'), tone: 'danger', icon: 'trash' },
+            ]}
+            onSelect={action => action === t('settings.project') ? onProjectSettings?.(scopeProject) : onDeleteProject(scopeProject)}
           />
         ) : null}
       </div>
+    </div>
+  )
+  const today = now && localDay(now)
+  const group = (time: number) => {
+    if (today === undefined || needle) {return ''}
+    const age = today - localDay(time)
+    if (age < 1) {return t('nav.today')}
+    if (age === 1) {return t('nav.yesterday')}
+    if (age <= 7) {return t('nav.week')}
+    if (age <= 30) {return t('nav.month')}
+    if (age > 365) {return t('nav.older')}
+    return new Date(time).toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en-US', { year: 'numeric', month: 'long' })
+  }
+  const groups = shown.map(session => group(session.updatedAt))
+  const live = (
+    <div {...props(styles.column)}>
       <LoadingStatus loading={loading} label={t('nav.loadingSessions')} />
       {loading ? <LoadingSkeleton kind="sessions" /> : shown.length > 0 ? (
         <ul data-testid="session-list" {...props(styles.list)}>
-          {shown.map((session) => renderSessionRow(session, false))}
+          {shown.flatMap((session, index) => {
+            const label = groups[index]
+            const row = renderSessionRow(session)
+            return label && label !== groups[index - 1]
+              ? [<li key={`group:${session.id}`} {...props(styles.day)}>{label}</li>, row] : [row]
+          })}
           {hasMore ? <LoadMore onVisible={onLoadMore} loading={loadingMore} /> : null}
         </ul>
       ) : (
@@ -676,6 +731,7 @@ export function ConversationList({
 
   return (
     <div data-testid="conversation-list" {...props(styles.column, styles.root)}>
+      {pinned}
       <SessionScroll sheet={sheet}>{live}</SessionScroll>
       {archivedCount > 0 ? (
         <section data-testid="archived-section" {...props(styles.archiveSection)}>
