@@ -4,10 +4,12 @@ import { RuntimeDO, catalog, probeProvider } from '../index'
 import type { CustomProvider } from '../index'
 import type { Computer, Env, SessionContext } from '../contracts'
 
-export { RuntimeDO }
+export class RuntimeFixture extends RuntimeDO {
+  async recover() {await this.alarm()}
+}
 type Configuration = { providers: Array<CustomProvider>; overrides?: ModelTunings; thinking?: string }
 type Snapshot = Configuration & { revision: string }
-type TestEnv = Omit<Env, 'COMPUTER'> & { RUNTIMES: DurableObjectNamespace<RuntimeDO>; COMPUTER: DurableObjectNamespace<ComputerDO> }
+type TestEnv = Omit<Env, 'COMPUTER'> & { RUNTIMES: DurableObjectNamespace<RuntimeFixture>; COMPUTER: DurableObjectNamespace<ComputerDO> }
 
 export class ComputerDO extends DurableObject implements Computer {
   async platform(): Promise<Response> {throw new Error('Use the full Worker fixture for platform calls.')}
@@ -68,7 +70,7 @@ export class ComputerDO extends DurableObject implements Computer {
     if (input.command === 'legacy-node') {return { rejected: 'home-version' }}
     if (input.command === 'unconfirmed') {throw new Error('private RPC details')}
     if (await this.ctx.storage.get(input.jobId)) {throw new Error('Duplicate dispatch')}
-    const watching = input.command === 'long-running'
+    const watching = input.command === 'long-running' || input.command === 'lost-wake'
     const state = { state: watching || input.command === 'delayed' || input.command === 'hang' ? 'running' : 'succeeded', command: input.command, exitCode: 0, output: `Ran ${input.command}`, watching }
     await this.ctx.storage.put(input.jobId, state)
     if (input.command === 'lost-ack') {throw new Error('Lost acknowledgement')}
@@ -76,7 +78,7 @@ export class ComputerDO extends DurableObject implements Computer {
   }
   async status(id: string) {
     const job = await this.ctx.storage.get<{ state: string; command: string; observed?: boolean }>(id)
-    if (job?.command === 'long-running' && job.state === 'running') {
+    if ((job?.command === 'long-running' || job?.command === 'lost-wake') && job.state === 'running') {
       await this.ctx.storage.put(id, { ...job, observed: true, state: job.observed ? 'succeeded' : 'running' })
     }
     if (job?.command === 'delayed') {await this.ctx.storage.put(id, { ...job, state: 'succeeded' })}
@@ -106,6 +108,7 @@ export default {
     if (path === '/rail') {return env.COMPUTER.getByName('owner').fetch(request)}
     const [, , , id, op] = path.split('/')
     const runtime = env.RUNTIMES.getByName(id)
+    if (op === 'recover') {await runtime.recover(); return Response.json(true)}
     if (op === 'wake-job') {await runtime.jobEnded((await request.json<{ jobId: string }>()).jobId); return Response.json(true)}
     if (op === 'summarize') {return Response.json(await runtime.summarize('private memory excerpt') ?? null)}
     if (op === 'workbench') {return Response.json(await runtime.workbench())}

@@ -196,14 +196,21 @@ await test('Cloud: bounded chat list, event-driven usage, idle dialog and offlin
     await until(() => json('/api/nodes'), ({ nodes }) => nodes.some(node => node.online))
     for (const op of ['bash', 'prompt']) {
       const count = notices.length
-      const command = `echo working; sleep ${op === 'prompt' ? 4 : 2}; echo ${op}-finished`
+      const command = `echo working; sleep ${op === 'prompt' ? 70 : 2}; echo ${op}-finished`
       await json(`${chat}/${op}`, op === 'bash' ? { command } : { text: `tool:bash ${JSON.stringify({ command })}` })
       await until(() => json(chat), ({ view }) => view.bash?.output.includes('working') || Object.values(view.tools)
         .some(tool => tool.running && tool.partialResult?.content[0].text.includes('working')))
       const { alarm } = (await cost()).chat
       assert.ok(alarm > Date.now() + 30_000, `${op} polling instead of sleeping`)
-      // Keep the paired origin stable while restarting both Relay and Pi.
-      if (op === 'prompt') {await mf.setOptions({ ...options('4'), port: Number(endpoint.port) })}
+      if (op === 'prompt') {
+        // Cross both the first watchdog and the old five-second polling deadline.
+        await delay(65_500)
+        const waiting = await cost()
+        assert.equal(waiting.chat.written, 0, JSON.stringify(waiting))
+        assert.ok(waiting.chat.alarm > Date.now() + 30_000, JSON.stringify(waiting))
+        // Keep the paired origin stable while restarting both Relay and Pi.
+        await mf.setOptions({ ...options('4'), port: Number(endpoint.port) })
+      }
       await until(() => notices, n => n.length > count)
       const { view } = await json(chat)
       assert.equal(view.running, false)
