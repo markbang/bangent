@@ -461,7 +461,8 @@ await test('Home R2: interrupted upgrade, device commit, deduplication and clean
         return this.manifest()
       }
       async evict(hash) {
-        await this.fs.rm('/' + hash)
+        this.ctx.storage.sql.exec('DELETE FROM local_blobs WHERE hash=?', hash)
+        await this.legacy.fs.rm('/' + hash, { force: true })
       }
     }
     export default {

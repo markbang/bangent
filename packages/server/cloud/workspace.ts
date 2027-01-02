@@ -16,10 +16,11 @@ const leaseTime = 5 * 60_000
 const homeBatch = 16
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
 type FileRow = { path: string; hash: string; size: number; executable: number }
-type Located = FileRow & { kind: string | null; node: string | null; storage: string | null }
+type Placement = { kind: string | null; node: string | null; storage: string | null }
+type Located = FileRow & Placement
 const located = `SELECT m.path,m.hash,m.size,m.executable,p.kind,p.node,p.storage
   FROM manifest m LEFT JOIN placements p ON p.hash=m.hash`
-const place = (row: Located): Destination => (row.kind ? destination(row.kind, row.node, row.storage) : { kind: 'cloud' })
+const place = (row: Placement): Destination => (row.kind ? destination(row.kind, row.node, row.storage) : { kind: 'cloud' })
 type Head = { version: number; writer: string | null; expires: number }
 
 const localDirectories = new Set(['.git', 'node_modules', '.venv', '__pycache__', '.cache'])
@@ -72,7 +73,7 @@ export class WorkspaceDO extends DurableObject<Env> {
   private cache = new ManifestCache()
   private home: boolean
   private readonly sql = this.ctx.storage.sql
-  private readonly fs = new Workspace({ storage: this.ctx.storage }).fs
+  private readonly legacy = new Workspace({ storage: this.ctx.storage })
   private readonly prefix = `workspaces/${this.ctx.id.toString()}/`
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -82,6 +83,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS manifest(path TEXT PRIMARY KEY, hash TEXT, size INTEGER, executable INTEGER, revision INTEGER, source TEXT);
       CREATE INDEX IF NOT EXISTS blobs ON manifest(hash);
       CREATE INDEX IF NOT EXISTS recent_edits ON manifest(revision DESC) WHERE source != '';
+      CREATE TABLE IF NOT EXISTS local_blobs(hash TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS staging(path TEXT, start INTEGER, data BLOB, PRIMARY KEY(path,start));
       CREATE TABLE IF NOT EXISTS revisions(version INTEGER PRIMARY KEY, job TEXT UNIQUE, changed INTEGER, removed INTEGER, at INTEGER);
       CREATE TABLE IF NOT EXISTS unused(hash TEXT PRIMARY KEY, size INTEGER, since INTEGER);
@@ -122,7 +124,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       await this.putObject(hash, data)
     }
     if (data.length <= inline) {
-      await this.fs.writeFile(`/${hash}`, data)
+      await this.legacy.fs.writeFile(`/${hash}`, data)
     }
   }
 
@@ -199,7 +201,14 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private async localBytes(hash: string) {
-    return new Response(await this.fs.readFile(`/${hash}`)).bytes()
+    const blob = this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM local_blobs WHERE hash=?', hash).toArray()[0]
+    if (blob) {return new Uint8Array(blob.data)}
+    // The legacy provider resolves one component at a time in a transaction.
+    // Its cold recursive path lookup otherwise scans the whole hash directory.
+    const fs = this.legacy.provider()
+    const bytes = fs.db.transactionSync(() => fs.readFileSync(`/${hash}`))
+    if (typeof bytes === 'string') {throw new Error('Expected file bytes')}
+    return new Uint8Array(bytes)
   }
 
   private external() {
@@ -224,7 +233,8 @@ export class WorkspaceDO extends DurableObject<Env> {
       await this.env.OBJECTS.delete(this.prefix + hash)
     }
     if (size <= inline) {
-      await this.fs.rm(`/${hash}`, { force: true })
+      this.sql.exec('DELETE FROM local_blobs WHERE hash=?', hash)
+      await this.legacy.fs.rm(`/${hash}`, { force: true })
     }
   }
   async relocate(path: string, expectedHash: string, target: Destination) {
@@ -323,12 +333,13 @@ export class WorkspaceDO extends DurableObject<Env> {
     return files
   }
   manifest() {
+    const placements = new Map<string, Destination>()
+    for (const row of this.sql.exec<Placement & { hash: string }>('SELECT * FROM placements')) {
+      placements.set(row.hash, place(row))
+    }
     return {
       version: this.head().version,
-      files: Array.from(this.sql.exec<Located>(`${located} ORDER BY m.path`), (row) => ({
-        ...record(row),
-        location: place(row),
-      })),
+      files: this.full().map(file => ({ ...file, location: placements.get(file.hash) ?? { kind: 'cloud' as const } })),
     }
   }
   async read(path: string) {

@@ -29,6 +29,15 @@ export class Meter extends WorkspaceDO {
     super(ctx, env)
     this.cursors = cursors
   }
+  async legacyFiles() {
+    for (let i=0; i<100; i++) {
+      const data = new TextEncoder().encode('old skill '+i)
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data)).toHex()
+      await this.legacy.fs.writeFile('/'+hash, data)
+      this.ctx.storage.sql.exec("INSERT INTO manifest VALUES(?,?,?,0,0,'')", '.pi/agent/skills/'+i+'/SKILL.md', hash, data.length)
+    }
+    this.ctx.storage.sql.exec('UPDATE head SET version=version+1')
+  }
   legacyWrite() {
     this.ctx.storage.sql.exec("DELETE FROM manifest WHERE path='bulk/1/f.txt'; UPDATE head SET version=version+1")
   }
@@ -166,7 +175,7 @@ await test('Workspace: 10k legacy files, metered RPCs, atomic changes and cold r
   assert.equal(moved.files, 10_002)
   assert.equal(moved.bytes, old.bytes + 2)
   assert.equal(moved.tiers.find((row) => row.kind === 's3').bytes, 14)
-  const tree = await call('manifest', [], 10_010)
+  const tree = await call('manifest', [], 8)
   assert.equal(tree.files.filter((row) => row.location.kind === 's3').length, 2)
   const legacy = await call('checkout', ['legacy'], 4)
   assert.equal(legacy.length, 10_002)
@@ -221,5 +230,14 @@ await test('Workspace: 10k legacy files, metered RPCs, atomic changes and cold r
   const reset = await call('checkoutDelta', ['reset', rolledBack.token], 5, 'reset')
   assert.ok(!('removed' in reset))
   assert.equal(reset.length, 9700)
+  await call('abort', ['reset'])
+  await call('legacyFiles', [], 10_000, 'legacyFiles', 5000)
+  await mf.setOptions(options(true))
+  await call('cost')
+  const skills = await call('piFiles', [true, true], 1000)
+  assert.equal(skills.length, 100)
+  assert.equal(skills.files.find(f => f.path === '.pi/agent/skills/99/SKILL.md').text, 'old skill 99')
+  assert.equal((await call('piMount', [], 1000)).length, 100)
+  assert.equal((await call('grep', ['old skill', '.pi'], 900, 'legacyGrep')).split('\n').length, 100)
   t.diagnostic(JSON.stringify({ migration, restart, rowsRead: costs }))
 })
