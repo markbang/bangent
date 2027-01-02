@@ -56,6 +56,8 @@ bun x --no-install wrangler secret put BANGENT_SETUP_TOKEN
 
 ## 用两台设备验收
 
+Pi 工作时，普通发送会引导当前任务（`steer`）；Web 的 Alt+Enter 或 Android 的时钟按钮会等当前任务完成后再发送（`followUp`）。
+
 1. 不启动节点。让 Pi 创建 `notes/hello.md`，改一行，在手机上预览。新开同项目私聊，再读这份文件。
 2. 在「设置 → 设备与存储」生成一次性配对码（10 分钟有效），按[安装指南](node.zh-CN.md)在第一台机器启动节点。选择项目和该节点，保存。让 Pi 在终端运行 `cat notes/hello.md > result.txt; sleep 5; echo done`，关闭页面再进入。检查输出和提交后的 `result.txt`。
 3. 关掉第一台设备，确认仍可预览云端文件。配对另一台设备、切换项目选择、运行 `cat result.txt`。再用 `sleep 90` 测试停止。切换只影响新任务，不能搬迁运行中的进程。状态不确定时先检查原容器和副作用，不要直接重试。

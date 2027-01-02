@@ -31,7 +31,8 @@ export async function prepare(headers: Headers, body: PromptBody | AnswerAction,
   const kind = action ? 'answer' : 'prompt'
   const id = submissionId(body.requestId === undefined && !action && !edit ? crypto.randomUUID() : body.requestId)
   const data: InputData = { text, ...(attachments.length && { attachments }) }
-  const whenBusy = behavior === 'steer' || behavior === 'followUp' ? behavior : 'reject'
+  // Web and Android omit behavior for ordinary sends. Only answer changes require an idle conversation.
+  const whenBusy = action || edit ? 'reject' : behavior === 'followUp' ? 'followUp' : 'steer'
   const receipt: Receipt = { id, kind, disposition: action ? 'handled' : 'started' }
   if (action || edit) {
     if (!headers.get(answerReaderHeader)) {throw new ClientError('not-owner', 403)}
