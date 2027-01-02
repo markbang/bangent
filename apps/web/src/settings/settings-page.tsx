@@ -130,6 +130,8 @@ export function SettingsPage() {
   const { locale: resolvedLocale, t, preference: locale, setPreference: setLocale } = useI18n()
   const { preference: theme, setPreference: setTheme } = useTheme()
   const [settings, setSettings] = useState<SettingsView>()
+  const [mountHome, setMountHome] = useState(false)
+  const [homeUnsupported, setHomeUnsupported] = useState(false)
   const modelOptions = (settings?.models ?? []).map((model) => ({ value: `${model.provider}/${model.id}`, label: model.name ?? model.id, detail: model.providerName ?? model.provider }))
   const [extensions, setExtensions] = useState<Array<PiExtension>>([])
   const [packageName, setPackageName] = useState('')
@@ -291,13 +293,13 @@ export function SettingsPage() {
       {settings?.computer && (
         <>
           <Section id="settings-extensions" title={t('settings.extensions')} hint={t('pi.hint')}>
-            <PiSettings />
+            <PiSettings onMountChange={setMountHome} homeUnsupported={homeUnsupported} />
           </Section>
           <Section id="settings-environment" title={t('environment.title')} hint={t('environment.hint')}>
             <EnvironmentSettings variables={settings.environment ?? []} onChange={settingsChanged} />
           </Section>
           <Section id="settings-computer" title={t('computer.title')}>
-            <ComputerSettings needsEnvironment={!!settings.environment?.length} />
+            <ComputerSettings needsEnvironment={!!settings.environment?.length} needsHome={mountHome} onHomeUnsupported={setHomeUnsupported} />
           </Section>
         </>
       )}

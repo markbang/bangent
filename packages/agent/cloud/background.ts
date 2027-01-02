@@ -6,6 +6,7 @@ import type { ModelRef } from '@bangent/protocol'
 import { Answer, commandFor, finished, jobRecoveryMs, result } from './tools'
 import type { Env, SessionContext } from './contracts'
 import { sha256 } from './contracts'
+import { commandOutput, startCommand, unconfirmed } from './dispatch'
 import { tokens } from './transcript'
 
 type Job = {
@@ -47,7 +48,7 @@ export class Background {
     if (job.kind !== 'shell') {return this.active.has(job.id) ? job : { ...job, state: 'interrupted' }}
     const current = await this.relay.status(job.id, this.host.info().session.id)
     if (!current) {return { ...job, state: 'interrupted' }}
-    return { ...job, state: current.state, exitCode: current.exitCode, output: current.output.slice(-32_000), watching: current.watching }
+    return { ...job, state: current.state, exitCode: current.exitCode, output: commandOutput(current).slice(-32_000), watching: current.watching }
   }
   async owns(id: string) {return !!(await this.ctx.storage.get<Job>(key(id)))}
   async poll() {
@@ -111,10 +112,13 @@ export class Background {
           const input = commandFor(this.host.info(), command)
           const job: Job = { id: input.jobId, kind: 'shell', name: name?.slice(0, 80) || 'Bash', state: 'starting', created: Date.now() }
           if (!await this.add(job)) {return result('A shell job is already active.', true)}
-          try {
-            const started = await this.relay.start(input)
-            return result(JSON.stringify({ ...brief(job), state: started.state }))
-          } catch {return result(`Dispatch unconfirmed. Check bg_status for ${job.id} before retrying.`, true)}
+          const started = await startCommand(this.relay, input)
+          if (!started) {return result(`${unconfirmed} bg_status: ${job.id}`, true)}
+          if ('rejected' in started) {
+            await this.ctx.storage.delete(key(job.id))
+            return result(started.rejected, true)
+          }
+          return result(JSON.stringify({ ...brief(job), state: started.state }))
         },
       }),
       defineTool({ name: 'bg_status', description: 'List recent background jobs in this conversation or inspect one by id.', parameters: obj({ id: opt(str()) }), replay: 'safe',

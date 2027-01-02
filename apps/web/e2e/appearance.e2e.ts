@@ -64,6 +64,41 @@ test.describe('touch settings', () => {
     await expect(run).toBeFocused()
   })
 
+  test('Home mounting warns only for incompatible devices and clears on upgrade', async ({ page }) => {
+    const legacy = { id: 'one', name: 'Laptop', platform: 'linux', arch: 'x64', online: true, busy: false, storage: [], environment: true }
+    let upgraded = false
+    let mount = false
+    await page.route('**/api/settings', route => route.fulfill({ json: {
+      computer: true, provider: 'fake', status: 'needs-setup', model: null, models: [], providers: [], modelOverrides: {}, agentDir: 'Cloudflare',
+    } }))
+    await page.route('**/api/computer', route => route.fulfill({ json: { projects: [], attachments: 0, indexBytes: 0, s3: false } }))
+    await page.route('**/api/nodes', route => route.fulfill({ json: { nodes: [upgraded ? { ...legacy, piHome: true } : legacy] } }))
+    await page.route('**/api/settings/pi-resources', route => {
+      const request = route.request()
+      if (request.method() === 'PUT') {mount = request.postDataJSON().mount}
+      return route.fulfill({ json: { home: 'home', revision: '1', hash: '', mount, inherited: {}, switches: {}, detected: [], skipped: [] } })
+    })
+    await page.goto('/settings')
+    await expect(page.getByText('Laptop · one')).toBeVisible()
+    await page.getByText('Mount on execution devices', { exact: true }).tap()
+    const toggle = page.getByText('Include Home resources with commands', { exact: true })
+    const warning = page.getByText(/No online device supports Home/)
+    const device = page.getByText(/upgrade to bangent-node 0\.5\.0/)
+    await expect(device).toHaveCount(0)
+    await toggle.tap()
+    await expect(warning).toBeVisible()
+    await expect(device).toBeVisible()
+    await toggle.tap()
+    await expect(device).toHaveCount(0)
+    await toggle.tap()
+    await expect(warning).toBeVisible()
+    upgraded = true
+    await page.getByRole('button', { name: 'Refresh', exact: true }).tap()
+    await expect(warning).toHaveCount(0)
+    await expect(device).toHaveCount(0)
+    expect(mount).toBe(true)
+  })
+
   test('switch languages, install a long package and remove only that row', async ({ page }) => {
     const name = `@example/pi-${'long'.repeat(16)}`
     const other = { name: 'pi-local', version: '1.0.0' }

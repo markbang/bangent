@@ -16,7 +16,8 @@ import { Projection } from './projection'
 import { page, search } from './protocol'
 import { changeSchedule, continuous, fire, notify } from './schedules';
 import type { Schedules } from './schedules';
-import { Answer, JobEnded, commandFor, extension, finished, jobRecoveryMs, unavailable } from './tools'
+import { Answer, JobEnded, commandFor, extension, finished, jobRecoveryMs } from './tools'
+import { commandOutput, startCommand, unconfirmed } from './dispatch'
 import { Chat, initial, terminalEntry, tokens, textOf } from './transcript';
 import type { Saved, Terminal } from './transcript';
 import { archive, importArchive, points } from './archive'
@@ -357,14 +358,16 @@ export class RuntimeDO extends DurableObject<Env> {
     const { command, requestId, started, excludeFromContext, stopping, ...input } = terminal
     this.polling = Date.now() + 5000
     await this.arm(this.harness.wake())
-    let missing = false
+    let failure: string | undefined
     if (!started && !stopping) {
-      try {await this.relay.start({ ...input, command })} catch {missing = true}
-      if (!missing) {await this.update(chat => {if (chat.terminal) {chat.terminal.started = true}})}
+      const reply = await startCommand(this.relay, { ...input, command })
+      if (!reply) {failure = unconfirmed}
+      else if ('rejected' in reply) {failure = reply.rejected}
+      else {await this.update(chat => {if (chat.terminal) {chat.terminal.started = true}})}
     }
     if (stopping && started) {await this.relay.stop(input.jobId)}
-    const job = missing || !started && stopping ? null : await this.relay.status(input.jobId, this.sessionId)
-    const output = job?.output ?? (stopping ? '' : unavailable)
+    const job = failure || !started && stopping ? null : await this.relay.status(input.jobId, this.sessionId)
+    const output = job ? commandOutput(job) : failure ?? (stopping ? '' : unconfirmed)
     this.terminalOutput(terminal, output)
     if (job && !finished(job.state)) {this.polling = Date.now() + (job.watching ? jobRecoveryMs : 1000); return}
     const message: BashExecutionMessage = {

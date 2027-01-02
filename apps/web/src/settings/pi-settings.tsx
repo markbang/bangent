@@ -20,7 +20,10 @@ const upstream = {
   'billion-context': 'ranxianglei/billion-context',
 }
 
-export function PiSettings() {
+export function PiSettings({ onMountChange, homeUnsupported }: {
+  onMountChange: (mount: boolean) => void
+  homeUnsupported: boolean
+}) {
   const { t } = useI18n()
   const [projects, setProjects] = useState<Array<Project>>([])
   const [project, setProject] = useState<string>()
@@ -37,9 +40,10 @@ export function PiSettings() {
       if (signal.aborted) {return}
       setProjects(list.projects)
       setState(data)
+      onMountChange(data.mount)
     }).catch(() => {if (!signal.aborted) {setFailed(true)}})
     return () => controller.abort()
-  }, [project, reload])
+  }, [project, reload, onMountChange])
 
   async function save(change: PiChange) {
     if (busy) {return}
@@ -48,6 +52,7 @@ export function PiSettings() {
     try {
       const saved = await api.settings.changePi(change)
       setState(saved)
+      onMountChange(saved.mount)
       setChanged(true)
       forget('session:')
     } catch {setFailed(true)} finally {setBusy(false)}
@@ -74,6 +79,7 @@ export function PiSettings() {
         <CheckItem label={t('pi.share')} checked={state.mount} disabled={busy} lineThrough={false}
           onChange={mount => void save({ revision, mount })} />
       </Disclosure>
+      {state.mount && homeUnsupported && <p role="status" {...props(styles.note, styles.error)}>{t('pi.mountUnsupported')}</p>}
     </>}
     {state.invalid && <p role="alert" {...props(styles.note, styles.error)}>{t('pi.invalid')}</p>}
     <TextInput label={t('pi.search')} value={query} onChange={event => setQuery(event.target.value)} />

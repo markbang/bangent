@@ -1,3 +1,4 @@
+import type { Rejection } from '../../relay/src/wire'
 import type { PiScope, PiFiles } from '@bangent/protocol'
 import type { ChangeProjectDefault, ProjectDefault, DirectoryEntry, ModelRef, ModelTunings, ProviderConfig, SessionResult, SessionSummary, TokenTotals } from '@bangent/protocol'
 
@@ -47,7 +48,7 @@ export type Workspace = {
 export type Command = { project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
 type Job = { state: 'starting' | 'running' | 'stopping' | 'succeeded' | 'failed' | 'stopped' | 'interrupted'; exitCode: number | null; error?: string }
 export type Relay = {
-  start(input: Command): Promise<Job>
+  start(input: Command): Promise<Job | Rejection>
   status(jobId: string, watcher?: string): Promise<(Job & { output: string; watching?: boolean }) | null>
   stop(jobId: string): Promise<void>
 }
