@@ -2570,6 +2570,11 @@ test('a session row reveals its relative time on hover and keyboard focus', asyn
   await page.keyboard.press('Shift')
   await idleRow.focus()
   await expect(time).toBeVisible()
+  await idleRow.press('Shift+F10')
+  await expect(page.getByRole('menuitem', { name: 'Rename session' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Archive session' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toBeHidden()
 })
 
 const long = (tag: string) => `${tag} ${'the quick brown fox jumps over the lazy dog '.repeat(12)}`

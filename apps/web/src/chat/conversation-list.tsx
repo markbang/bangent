@@ -91,10 +91,12 @@ const styles = create({
     color: color.ink3, fontSize: type.captionSize, lineHeight: type.captionLineHeight,
     fontWeight: type.controlWeight, ':first-child': { paddingBlockStart: space.xs },
   },
+  // Revealing the menu must not resize the row or move its title under the pointer.
   actions: {
-    display: { default: 'none', [pointer.coarse]: 'flex', [breakpoint.stack]: 'flex' },
-    [when.ancestor(':hover')]: { display: 'flex' },
-    [when.ancestor(':focus-within')]: { display: 'flex' },
+    flexShrink: 0,
+    visibility: { default: 'hidden', [pointer.coarse]: 'visible', [breakpoint.stack]: 'visible' },
+    [when.ancestor(':hover')]: { visibility: 'visible' },
+    [when.ancestor(':focus-within')]: { visibility: 'visible' },
   },
   root: { flexGrow: 1, flexBasis: 0, minHeight: 0 },
   scrollWrap: { position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0 },
@@ -566,8 +568,9 @@ export function ConversationList({
         data-archived={isArchivedRow ? 'true' : undefined}
         title={project ? `${label} — ${project}` : label}
         aria-description={current ? undefined : project}
+        aria-keyshortcuts={isArchivedRow || pending ? undefined : 'Shift+F10 ContextMenu'}
         aria-current={current ? 'page' : undefined}
-        style={[railStyles.item, styles.row, current && !!project && styles.expanded, styles.archivedRowButton, selection, pressed === session.id && styles.pressed]}
+        style={[railStyles.item, styles.row, current && !!project && styles.expanded, !pending && styles.archivedRowButton, selection, pressed === session.id && styles.pressed]}
         onPointerDown={(event) => {
           if (event.isPrimary && event.pointerType === 'touch') {setPressed(session.id)}
         }}
@@ -633,13 +636,11 @@ export function ConversationList({
               onClick={() => onRestore(session.id)}
             />
           </div>
-        ) : <div {...props(styles.archivedItem, defaultMarker())}>
-          {rowButton}
-          {!pending && <span {...props(styles.actions)}>
-            <Menu align="end" trigger={<IconButton name="more-horizontal" label={`${t('nav.sessionActions')}: ${label}`} />}
-              items={[{ label: t('nav.renameSession'), icon: 'pencil' }, { label: t('nav.archiveSession'), icon: 'archive' }]}
-              onSelect={action => action === t('nav.renameSession') ? startEditing(session) : onArchive(session.id)} />
-          </span>}
+        ) : pending ? rowButton : <div {...props(styles.archivedItem, defaultMarker())}>
+          <Menu align="end" contextTrigger={rowButton}
+            trigger={<IconButton name="more-horizontal" style={styles.actions} label={`${t('nav.sessionActions')}: ${label}`} tabIndex={-1} />}
+            items={[{ label: t('nav.renameSession'), icon: 'pencil' }, { label: t('nav.archiveSession'), icon: 'archive' }]}
+            onSelect={action => action === t('nav.renameSession') ? startEditing(session) : onArchive(session.id)} />
         </div>}
       </li>
     )

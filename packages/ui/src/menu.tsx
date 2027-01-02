@@ -1,4 +1,4 @@
-import { Menu as SdkMenu, MenuContent, MenuItem as SdkMenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu'
+import { Menu as SdkMenu, MenuContent, MenuContextTrigger, MenuItem as SdkMenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu'
 import { create, props as stylexProps } from '@stylexjs/stylex'
 import type { ReactElement } from 'react'
 import { buttonStyles } from './button'
@@ -25,6 +25,8 @@ const styles = create({
 interface MenuBaseProps {
   items: ReadonlyArray<MenuItem>
   onSelect: (item: string) => void
+  /** An existing focusable row can open the same menu via right click, long press or Shift+F10. */
+  contextTrigger?: ReactElement
   triggerTestId?: string
   align?: 'start' | 'end'
 }
@@ -32,9 +34,10 @@ interface MenuBaseProps {
 /** A text trigger, or a caller-rendered element such as an `IconButton` that names itself. */
 export type MenuProps = MenuBaseProps & ({ label: string; trigger?: never } | { trigger: ReactElement; label?: never })
 
-export function Menu({ label, trigger, items, onSelect, triggerTestId, align = 'start' }: MenuProps) {
+export function Menu({ label, trigger, contextTrigger, items, onSelect, triggerTestId, align = 'start' }: MenuProps) {
   return (
     <SdkMenu>
+      {contextTrigger && <MenuContextTrigger render={contextTrigger} />}
       {trigger ? (
         <MenuTrigger data-testid={triggerTestId} render={trigger} />
       ) : (
