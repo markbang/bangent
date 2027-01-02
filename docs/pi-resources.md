@@ -4,6 +4,8 @@
 
 Global Pi resources always come from the **`Home`** cloud project. No binding or project selection is required. Upgrades reuse `Home` or create it if missing. It cannot be deleted or reassigned. If an older installation selected another project, its files stay there and device mirroring turns off. Review Home and copy over only trusted resources. Back up Home separately; restore to a new project and copy reviewed resources back to Home. This is not the device account’s home directory. Never copy credentials or an entire local `.pi` into a project.
 
+Home writes file contents of all sizes to the instance’s private R2 bucket (`OBJECTS`) by default. No additional bucket or credentials are needed. If the R2 write fails, the change is not published. Computer FS keeps a copy of files up to 256 KiB and checks the digest on read. Upgrades copy existing small cloud files to R2 in batches. Files explicitly moved to S3 or a device volume stay there until you move them back to Cloudflare. Cleanup deletes unreferenced objects from R2.
+
 | Resource | Path in Home | Path in a project |
 | --- | --- | --- |
 | Instructions | `.pi/agent/AGENTS.md` | `AGENTS.md` |

@@ -13,6 +13,7 @@ import type { Env } from './env'
 export const chunkSize = 1024 * 1024
 export const maxFileSize = 16 * chunkSize
 const leaseTime = 5 * 60_000
+const homeBatch = 16
 export type Entry = { path: string; hash: string; size: number; executable?: boolean }
 type FileRow = { path: string; hash: string; size: number; executable: number }
 type Located = FileRow & { kind: string | null; node: string | null; storage: string | null }
@@ -69,6 +70,7 @@ function validateAddition(sql: SqlStorage, path: string) {
 /** Blobs are immutable. Only publishing a checked manifest makes staged bytes visible. */
 export class WorkspaceDO extends DurableObject<Env> {
   private cache = new ManifestCache()
+  private home: boolean
   private readonly sql = this.ctx.storage.sql
   private readonly fs = new Workspace({ storage: this.ctx.storage }).fs
   private readonly prefix = `workspaces/${this.ctx.id.toString()}/`
@@ -83,9 +85,45 @@ export class WorkspaceDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS staging(path TEXT, start INTEGER, data BLOB, PRIMARY KEY(path,start));
       CREATE TABLE IF NOT EXISTS revisions(version INTEGER PRIMARY KEY, job TEXT UNIQUE, changed INTEGER, removed INTEGER, at INTEGER);
       CREATE TABLE IF NOT EXISTS unused(hash TEXT PRIMARY KEY, size INTEGER, since INTEGER);
+      CREATE TABLE IF NOT EXISTS home_r2(id INTEGER PRIMARY KEY, version INTEGER, cursor TEXT);
       CREATE TABLE IF NOT EXISTS placements(hash TEXT PRIMARY KEY,kind TEXT,node TEXT,storage TEXT);
       CREATE TABLE IF NOT EXISTS retired(hash TEXT,size INTEGER,kind TEXT,node TEXT,storage TEXT,PRIMARY KEY(hash,kind,node,storage))`)
     this.ctx.storage.transactionSync(() => initializeUsage(this.sql))
+    const policy = this.sql.exec<{ version: number }>('SELECT version FROM home_r2 WHERE id=1').toArray()[0]
+    this.home = !!policy
+    // A rollback can publish new inline files without advancing the Home watermark.
+    if (policy && policy.version !== this.head().version) {
+      this.sql.exec("UPDATE home_r2 SET version=(SELECT version FROM head), cursor='' WHERE id=1")
+      ctx.waitUntil(ctx.storage.setAlarm(Date.now() + 1000))
+    }
+  }
+
+  /** Internal RPC from Computer. A null cursor means complete, not disabled. */
+  async enableHomeR2() {
+    if (!this.home) {
+      const { version, writer } = this.head()
+      const migrate = writer || this.sql.exec('SELECT 1 FROM manifest LIMIT 1').toArray().length
+      this.sql.exec('INSERT INTO home_r2 VALUES(1,?,?)', version, migrate ? '' : null)
+      this.home = true
+    }
+    if (this.sql.exec('SELECT 1 FROM home_r2 WHERE cursor IS NOT NULL').toArray().length) {
+      await this.ctx.storage.setAlarm(Date.now() + 1000)
+    }
+  }
+
+  private putObject(hash: string, data: Uint8Array) {
+    return this.env.OBJECTS.put(this.prefix + hash, data, { sha256: hash })
+  }
+
+  private async writeCloud(hash: string, data: Uint8Array) {
+    // Never publish a Home change after a failed R2 write. Keep the small local copy for
+    // temporary bucket failures and Workers predating the Home storage policy.
+    if (this.home || data.length > inline) {
+      await this.putObject(hash, data)
+    }
+    if (data.length <= inline) {
+      await this.fs.writeFile(`/${hash}`, data)
+    }
   }
 
   private head() {
@@ -124,14 +162,10 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
     this.sql.exec("DELETE FROM retired WHERE hash=? AND kind='cloud'", hash)
     this.sql.exec('INSERT OR REPLACE INTO unused VALUES(?,?,?)', hash, data.length, Date.now())
-    if (data.length > inline) {
-      await this.env.OBJECTS.put(this.prefix + hash, data)
-    } else {
-      await this.fs.writeFile(`/${hash}`, data)
-    }
+    await this.writeCloud(hash, data)
   }
 
-  private async bytes(row: FileRow, offset?: number, location = this.location(row.hash)) {
+  private async bytes(row: Pick<FileRow, 'hash' | 'size'>, offset?: number, location = this.location(row.hash)) {
     if (location.kind !== 'cloud') {
       const bytes = await this.external().transfer(location, row.hash, row.size, 'read')
       if ((await digest(bytes)) !== row.hash) {
@@ -140,7 +174,15 @@ export class WorkspaceDO extends DurableObject<Env> {
       return offset === undefined ? bytes : bytes.slice(offset, offset + chunkSize)
     }
     if (row.size <= inline) {
-      return new Response(await this.fs.readFile(`/${row.hash}`)).bytes()
+      // Home's small files are read on almost every prompt. Serve verified local bytes
+      // (also the legacy source during backfill) without a bucket GET per skill.
+      if (!this.home) {
+        return this.localBytes(row.hash)
+      }
+      const data = await this.localBytes(row.hash).catch(() => undefined)
+      if (data && (await digest(data)) === row.hash) {
+        return data
+      }
     }
     const object = await this.env.OBJECTS.get(
       this.prefix + row.hash,
@@ -149,7 +191,15 @@ export class WorkspaceDO extends DurableObject<Env> {
     if (!object) {
       throw new Error('Workspace blob unavailable')
     }
-    return new Uint8Array(await object.arrayBuffer())
+    const bytes = await object.bytes()
+    if (this.home && offset === undefined && (await digest(bytes)) !== row.hash) {
+      throw new Error('Storage digest mismatch')
+    }
+    return bytes
+  }
+
+  private async localBytes(hash: string) {
+    return new Response(await this.fs.readFile(`/${hash}`)).bytes()
   }
 
   private external() {
@@ -168,9 +218,12 @@ export class WorkspaceDO extends DurableObject<Env> {
   private async discard(hash: string, size: number, place: Destination) {
     if (place.kind !== 'cloud') {
       await this.external().transfer(place, hash, size, 'delete')
-    } else if (size > inline) {
+      return
+    }
+    if (this.home || size > inline) {
       await this.env.OBJECTS.delete(this.prefix + hash)
-    } else {
+    }
+    if (size <= inline) {
       await this.fs.rm(`/${hash}`, { force: true })
     }
   }
@@ -193,20 +246,16 @@ export class WorkspaceDO extends DurableObject<Env> {
       this.assertWriter(job)
       this.sql.exec('INSERT OR REPLACE INTO retired VALUES (?,?,?,?,?)', file.hash, file.size, ...keys(target))
       if (target.kind === 'cloud') {
-        if (file.size > inline) {
-          await this.env.OBJECTS.put(this.prefix + file.hash, data)
-        } else {
-          await this.fs.writeFile(`/${file.hash}`, data)
-        }
+        await this.writeCloud(file.hash, data)
       } else {
         await this.external().transfer(target, file.hash, file.size, 'write', data)
       }
       const copy =
         target.kind !== 'cloud'
           ? await this.external().transfer(target, file.hash, file.size, 'read')
-          : file.size > inline
+          : this.home || file.size > inline
             ? await (await this.env.OBJECTS.get(this.prefix + file.hash))?.bytes()
-            : await new Response(await this.fs.readFile(`/${file.hash}`)).bytes()
+            : await this.localBytes(file.hash)
       if (!copy || (await digest(copy)) !== file.hash) {
         throw new Error('Copy verification failed')
       }
@@ -568,6 +617,9 @@ export class WorkspaceDO extends DurableObject<Env> {
       advance(this.sql, base, changes)
       this.sql.exec('INSERT INTO revisions VALUES(?,?,?,?,?)', next, job, changed.length, removed.length, Date.now())
       this.sql.exec('UPDATE head SET version=?,writer=NULL,expires=0', next)
+      if (this.home) {
+        this.sql.exec('UPDATE home_r2 SET version=? WHERE id=1', next)
+      }
       this.sql.exec('DELETE FROM staging')
       return next
     })
@@ -668,6 +720,52 @@ export class WorkspaceDO extends DurableObject<Env> {
     )
   }
 
+  // Bound work on upgrade and resume by content hash, so renames and duplicate paths cannot
+  // skip a blob. New writes already go to R2. Never recall an explicitly offloaded file.
+  private async backfillHome() {
+    const { cursor } = this.sql.exec<{ cursor: string | null }>('SELECT cursor FROM home_r2 WHERE id=1').one()
+    if (cursor === null) {
+      return
+    }
+    const rows = this.sql
+      .exec<Pick<FileRow, 'hash' | 'size'>>('SELECT hash,size FROM manifest WHERE hash>? ORDER BY hash LIMIT ?', cursor, homeBatch)
+      .toArray()
+    let after = cursor
+    let retry = false
+    for (const { hash, size } of rows) {
+      if (hash === after) {
+        continue
+      }
+      if (this.head().writer) {
+        retry = true
+        break
+      }
+      if (size <= inline && this.location(hash).kind === 'cloud') {
+        // Serialize one copy with relocation and cleanup. Retry from the failed hash
+        // without discarding the local source or resetting the Durable Object.
+        const copied = await this.ctx.blockConcurrencyWhile(async () => {
+          try {
+            const bytes = await this.bytes({ hash, size }, undefined, { kind: 'cloud' })
+            await this.putObject(hash, bytes)
+            return true
+          } catch {
+            return false
+          }
+        })
+        if (!copied) {
+          retry = true
+          break
+        }
+      }
+      after = hash
+    }
+    const pending = retry || rows.length === homeBatch
+    this.sql.exec('UPDATE home_r2 SET cursor=? WHERE id=1', pending ? after : null)
+    if (pending) {
+      return retry ? leaseTime : 1000
+    }
+  }
+
   async alarm() {
     const head = this.head()
     if (head.writer && head.expires <= Date.now()) {
@@ -692,7 +790,10 @@ export class WorkspaceDO extends DurableObject<Env> {
       this.sql.exec('DELETE FROM unused WHERE hash=?', hash)
     }
     await this.cleanRetired()
-    if (this.sql.exec('SELECT 1 FROM unused LIMIT 1').toArray().length) {
+    const retry = this.home && (await this.backfillHome())
+    if (retry) {
+      await this.ctx.storage.setAlarm(Date.now() + retry)
+    } else if (this.sql.exec('SELECT 1 FROM unused LIMIT 1').toArray().length) {
       this.schedule()
     } else if (this.sql.exec('SELECT 1 FROM retired LIMIT 1').toArray().length) {
       await this.ctx.storage.setAlarm(Date.now() + 3_600_000)

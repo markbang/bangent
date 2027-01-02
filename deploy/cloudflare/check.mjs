@@ -228,12 +228,33 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
   await seed(home, '.pi/agent/settings.json', '{"theme":"dark"}')
   await seed(home, '.pi/agent/extensions/unknown.ts', 'throw new Error("not executable")')
   await seed(home, '.pi/agent/auth.json', 'not for the device')
+  const objects = await mf.getR2Bucket('OBJECTS')
+  const workspaces = await mf.getDurableObjectNamespace('WORKSPACES')
+  const objectKey = (id, hash) => `workspaces/${workspaces.idFromName(id)}/${hash}`
+  const homeTree = await json(`${home}/manifest`)
+  for (const { hash, path } of homeTree.files) {
+    const object = await objects.get(objectKey(global.home, hash))
+    assert.ok(object, `Home file ${path} missing from R2`)
+    assert.equal(await object.text(), await (await send(`${home}/file?path=${path}`)).text())
+  }
+  for (const { hash, size } of (await json(`${root}/manifest`)).files) {
+    assert.equal(!!(await objects.head(objectKey(project.id, hash))), size > 256 * 1024, 'ordinary project storage threshold')
+  }
+  const promptFile = homeTree.files.find((f) => f.path.endsWith('review.md'))
+  const move = { path: promptFile.path, hash: promptFile.hash }
+  const promptKey = objectKey(global.home, move.hash)
+  await json(`${home}/storage`, 'POST', { ...move, kind: 's3' })
+  assert.equal(await objects.head(promptKey), null)
+  await json(`${home}/storage`, 'POST', { ...move, kind: 'cloud' })
+  assert.ok(await objects.head(promptKey), 'returning to cloud restores the R2 blob')
   const prefs = await json(piPath)
   assert.deepEqual(prefs.detected, ['.pi/agent/extensions/unknown.ts'])
   const update = { adapter: 'billion-context', hash: prefs.hash, enabled: true, revision: prefs.revision }
   assert.equal((await send(piPath, 'PUT', { ...update, adapter: 'other' })).status, 400)
   const active = await json(piPath, 'PUT', update)
   assert.equal(active.switches['billion-context'], true)
+  const configObject = await objects.get(objectKey(global.home, active.hash))
+  assert.equal((await configObject.json()).bangentExtensions['billion-context'], true)
   assert.equal((await send(piPath, 'PUT', update)).status, 409)
   assert.equal((await (await send(`${home}/file?path=.pi/agent/settings.json`)).json()).theme, 'dark')
   const projectId = (await json('/api/projects', 'POST', { name: 'Scoped' })).project.id
@@ -397,4 +418,121 @@ await test('self-hosted Worker: sign in, chat without a node, files, restore and
     })
     assert.equal(cleared.status, 'empty')
   }
+})
+
+// Seed the legacy storage layout with ordinary writes, then enable Home on the same DO.
+await test('Home R2: interrupted upgrade, device commit, deduplication and cleanup', async (t) => {
+  const worker = await readFile('.wrangler/bundle/worker.js', 'utf8')
+  const fixture = `
+    import { WorkspaceDO } from './worker.js'
+    export class Upgrade extends WorkspaceDO {
+      constructor(ctx, env) {
+        const unavailable = { put: async () => { throw new Error('R2 unavailable') } }
+        super(ctx, env.OFFLINE ? { ...env, OBJECTS: unavailable } : env)
+      }
+      async collect() {
+        this.ctx.storage.sql.exec('UPDATE unused SET since=0')
+        await super.alarm()
+        return this.ctx.storage.getAlarm()
+      }
+      async legacyWrite() {
+        // Old Workers changed the manifest and FS without advancing the Home watermark.
+        this.home = false
+        await this.write('legacy', new TextEncoder().encode('during rollback'), '')
+        return this.manifest()
+      }
+      async evict(hash) {
+        await this.fs.rm('/' + hash)
+      }
+    }
+    export default {
+      async fetch(request, env) {
+        const ws = env.WORKSPACES.getByName('existing')
+        const op = new URL(request.url).pathname
+        const path = '.pi/agent/AGENTS.md'
+        const bytes = text => new TextEncoder().encode(text)
+        if (op === '/seed') {
+          for (let i = 0; i < 18; i++) {
+            await ws.write(i ? 'example/' + i : path, bytes('before ' + i), '')
+          }
+          await ws.write('alias', bytes('before 0'), '')
+          await ws.write('empty', bytes(''), '')
+          await ws.write('external', bytes('keep on S3'), '')
+          const file = (await ws.manifest()).files.find(f => f.path === 'external')
+          await ws.relocate(file.path, file.hash, { kind: 's3' })
+        }
+        if (op === '/upgrade') await ws.enableHomeR2()
+        if (op === '/collect') return Response.json(await ws.collect())
+        if (op === '/rollback') return Response.json(await ws.legacyWrite())
+        if (op === '/failed-write') {
+          try { await ws.write(path, bytes('must not publish'), '') }
+          catch (error) { return Response.json(error.message) }
+          return Response.json(null)
+        }
+        if (op === '/commit') {
+          const { version } = await ws.checkout('device-job')
+          const data = bytes('after')
+          const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data)).toHex()
+          await ws.stage('device-job', path, 0, data)
+          await ws.commit('device-job', version, [{ path, hash, size: data.length }], [])
+          await ws.evict(hash)
+        }
+        if (op === '/remove') {
+          const alias = (await ws.manifest()).files.find(f => f.path === 'alias')
+          await ws.remove(alias.path, alias.hash)
+        }
+        return Response.json({ text: new TextDecoder().decode(await ws.read(path)), manifest: await ws.manifest() })
+      }
+    }`
+  const config = (offline, restart = false) => convertV4MiniflareOptions({
+    host: options.host,
+    compatibilityDate: options.compatibilityDate,
+    compatibilityFlags: options.compatibilityFlags,
+    modules: [
+      { type: 'ESModule', path: 'upgrade.js', contents: fixture },
+      { type: 'ESModule', path: 'worker.js', contents: worker },
+    ],
+    durableObjects: { WORKSPACES: { className: 'Upgrade', useSQLite: true } },
+    outboundService: (request) => options.outboundService(request),
+    r2Buckets: ['OBJECTS'],
+    bindings: { ...options.bindings, OFFLINE: offline, RESTART: restart },
+  })
+  const mf = new Miniflare(config(true))
+  t.after(() => mf.dispose())
+  const call = async (op) => (await mf.dispatchFetch(`https://upgrade.example/${op}`)).json()
+  const before = await call('seed')
+  assert.equal(before.text, 'before 0')
+  assert.deepEqual(await call('upgrade'), before)
+  assert.ok((await call('collect')) > Date.now() + 1000, 'a failed batch must schedule a retry')
+  assert.equal((await (await mf.getR2Bucket('OBJECTS')).list()).objects.length, 0)
+  assert.match(await call('failed-write'), /R2 unavailable/)
+  assert.deepEqual(await call('read'), before, 'a failed write must not change the manifest or break reads')
+  await mf.setOptions(config(false))
+  assert.deepEqual(await call('read'), before)
+  await call('collect')
+  const r2 = await mf.getR2Bucket('OBJECTS')
+  await until(async () => (await r2.list()).objects.length === 19)
+  assert.deepEqual(await call('upgrade'), before)
+  const ns = await mf.getDurableObjectNamespace('WORKSPACES')
+  const key = (file) => `workspaces/${ns.idFromName('existing')}/${file.hash}`
+  for (const file of before.manifest.files) {
+    assert.equal(!!(await r2.head(key(file))), file.location.kind === 'cloud', file.path)
+  }
+  const after = await call('commit')
+  assert.equal(after.text, 'after', 'can read from R2 without the local copy')
+  assert.equal(after.manifest.version, before.manifest.version + 1)
+  const alias = after.manifest.files.find((f) => f.path === 'alias')
+  await call('collect')
+  assert.equal(await (await r2.get(key(alias))).text(), 'before 0', 'the alias still references the old blob')
+  await call('remove')
+  await call('collect')
+  assert.equal(await r2.head(key(alias)), null)
+  const rolled = await call('rollback')
+  const legacy = key(rolled.files.find((f) => f.path === 'legacy'))
+  assert.equal(await r2.head(legacy), null)
+  await mf.setOptions(config(false, true))
+  assert.deepEqual((await call('read')).manifest, rolled)
+  const recovered = await mf.getR2Bucket('OBJECTS')
+  await until(async () => !!(await recovered.head(legacy)))
+  assert.equal(await (await recovered.get(legacy)).text(), 'during rollback')
 })

@@ -30,6 +30,14 @@ export class Computer extends DurableObject<Env> {
     this.settings = new Settings(env, this.sql, catalog, probe)
     this.sql.exec('CREATE TABLE IF NOT EXISTS removed(project TEXT PRIMARY KEY)')
     const { app, index } = this
+    // Only the owner index identifies Home. Install the policy before serving requests;
+    // Pi and the relay can then write directly to the workspace without a storage flag.
+    void ctx.blockConcurrencyWhile(async () => {
+      if ((await ctx.storage.get('home-r2')) !== index.homeId) {
+        await env.WORKSPACES.getByName(index.homeId).enableHomeR2()
+        await ctx.storage.put('home-r2', index.homeId)
+      }
+    })
     app.get('/api/shared/sessions/:id', async (c) => {
       c.header('cache-control', 'no-store')
       const id = c.req.param('id')
