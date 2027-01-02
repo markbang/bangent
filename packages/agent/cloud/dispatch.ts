@@ -3,6 +3,7 @@ import type { Command, Relay } from './contracts'
 
 // Tool output and terminal history are shared across clients, not tied to a browser locale.
 const reasons: Record<Rejection['rejected'], string> = {
+  capability: 'No compatible node provides the required capabilities. · 没有支持所需能力的在线节点。',
   'invalid-input': 'Invalid command or job parameters. · 命令或任务参数无效，请检查命令长度和设备选择。',
   'job-conflict': 'Job ID already in use. Check the original job. · 任务编号已被占用，请检查原任务。',
   unpaired: 'Pair a node in Settings → Devices and storage. · 请先在「设置 → 设备与存储」配对设备。',

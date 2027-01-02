@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { NodeActivity, ResourceSample } from '@bangent/protocol'
+import type { NodeActivity, NodeSummary, ResourceSample } from '@bangent/protocol'
 import { Button, Popover } from '@bangent/ui'
 import { color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
@@ -102,7 +102,32 @@ function Activity({ rows }: { rows: Array<Trend> }) {
   </Popover>
 }
 
+function NodeSummaryPanel({ nodes, open, setOpen }: { nodes: Array<NodeSummary>; open: boolean; setOpen: (next: boolean) => void }) {
+  const { t } = useI18n()
+  const online = nodes.filter(node => node.online)
+  const label = t('activity.devices', { online: online.length, total: nodes.length })
+  return <Popover label={label} open={open} onOpenChange={setOpen} triggerTestId="node-summary" trigger={
+    <Button variant="quiet" style={styles.trigger}>{label}
+      {online.length === 1 && online[0].metrics && <span>CPU {percent(online[0].metrics.cpu)} · {bytes(online[0].metrics.used)}</span>}
+    </Button>
+  }>
+    <div {...props(styles.panel)}>
+      {nodes.map(node => <div key={node.id}>
+        <div {...props(styles.row)}><strong>{node.name}</strong>{node.version ? `v${node.version}` : t('activity.legacy')}</div>
+        <div {...props(styles.row, styles.note)}>
+          <span>{node.online ? t('activity.count', { used: node.running }) : t('computer.offline')}</span>
+          {node.queued > 0 && <span>{t('activity.queuedCount', { count: node.queued })}</span>}
+        </div>
+        {node.metrics && <div {...props(styles.row, styles.number)}><span>CPU {percent(node.metrics.cpu)}</span>
+          <span>{bytes(node.metrics.used)} / {bytes(node.metrics.total)}</span></div>}
+      </div>)}
+    </div>
+  </Popover>
+}
+
 export function SessionActivity({ session, running, computer }: { session: string; running: boolean; computer?: boolean }) {
+  const [nodes, setNodes] = useState<Array<NodeSummary>>([])
+  const [open, setOpen] = useState(false)
   const [rows, setRows] = useState<Array<Trend>>([])
   useEffect(() => whileVisible(signal => {
     let timer: ReturnType<typeof setTimeout>
@@ -112,21 +137,25 @@ export function SessionActivity({ session, running, computer }: { session: strin
       try {
         const enabled = computer ?? (await cached('node-config', () => api.config(), 300_000)).computer
         if (!enabled || signal.aborted) { return }
-        const { jobs } = await api.computer.activity(session, { signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]) })
+        const { jobs, nodes: current } = await api.computer.activity(session, { signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]) })
         if (signal.aborted) { return }
         retries = 2
+        setNodes(current ?? [])
+        if (jobs.length) { setOpen(false) }
         setRows(previous => update(jobs, previous))
-        // A background job outlives its turn. Idle sessions do not keep polling.
-        delay = jobs.length ? 2000 : running ? 1500 : 0
+        // A background job outlives its turn. Idle nodes report only once a minute.
+        delay = jobs.length ? 2000 : running ? 1500 : open ? 4000 : current?.length ? 60_000 : 0
       } catch {
         if (signal.aborted) { return }
         setRows([])
+        setNodes([])
         if (running || retries > 0) { delay = 3000; retries-- }
       }
       if (delay && !signal.aborted) { timer = setTimeout(() => void poll(), delay) }
     }
     void poll()
     signal.addEventListener('abort', () => { clearTimeout(timer) }, { once: true })
-  }), [session, running, computer])
-  return rows.length ? <Activity rows={rows} /> : null
+  }), [session, running, computer, open])
+  if (rows.length) { return <Activity rows={rows} /> }
+  return nodes.length ? <NodeSummaryPanel nodes={nodes} open={open} setOpen={setOpen} /> : null
 }

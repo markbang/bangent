@@ -65,7 +65,7 @@ async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bangent-node-test-')))
   const clients: Array<AbortController> = []
   const tasks: Array<Promise<void>> = []
-  type RequestBody = { [key: string]: string | number | boolean | Array<string> | VolumeRequest | Record<string, string> | null | undefined }
+  type RequestBody = { [key: string]: string | number | boolean | Array<string> | VolumeRequest | Record<string, string> | Record<string, number> | null | undefined }
   function api(route: string, body?: RequestBody, method = body ? 'POST' : 'GET') {
     const options: RequestInit = { method, headers: { 'X-Test-Key': key }, signal: AbortSignal.timeout(8000) }
     if (body) { options.body = JSON.stringify(body) }
@@ -92,7 +92,7 @@ async function fixture() {
     const start = () => {
       const runner = new Runner(home, docker, new Storage(home, config))
       const hello = profile(config)
-      if (missing) { delete hello[missing] }
+      if (missing) { delete hello[missing]; delete hello.runtime }
       const client = new NodeClient(auth, hello, runner)
       const controller = new AbortController()
       clients.push(controller)
@@ -340,6 +340,27 @@ test('queued auto work can use a newly available device but a pinned job stays p
   await env.completed('pinned')
 }, 20_000)
 
+test('v1 negotiates execution independently of monitoring; drain waits for the last job', async () => {
+  await using env = await fixture()
+  const legacy = await env.machine(defaults, 'slots')
+  const modern = await env.machine()
+  const requires = { 'metrics.process': 1 }
+  expect(await (await env.api('/start', { ...input('strict'), requires, nodeId: legacy.auth.nodeId })).json()).toEqual({ rejected: 'capability' })
+  expect(await env.json('/start', { ...input('soft'), prefers: requires, nodeId: legacy.auth.nodeId })).toMatchObject({ state: 'running' })
+  expect(await env.json('/start', { ...input('work'), project: 'modern', requires })).toMatchObject({ nodeId: modern.auth.nodeId })
+  await eventually(() => modern.docker.starts.length === 1 && legacy.docker.starts.length === 1)
+  modern.client.requestRestart()
+  expect(modern.client.restart).toBe(false)
+  modern.docker.codes.set(modern.docker.starts[0].name, 0)
+  legacy.docker.codes.set(legacy.docker.starts[0].name, 0)
+  await env.completed('work')
+  await env.completed('soft')
+  await eventually(() => { modern.client.requestRestart(); return modern.client.restart })
+  await modern.task
+  expect(await env.json('/start', { ...input('fallback'), prefers: requires })).toMatchObject({ nodeId: legacy.auth.nodeId })
+  await env.json('/api/nodes/jobs/fallback/stop', {})
+}, 20_000)
+
 test('parallel slots resume independently; FIFO waits for the shared checkout without blocking other projects', async () => {
   await using env = await fixture()
   const node = await env.machine({ ...defaults, maxConcurrentTasks: 2 })
@@ -355,7 +376,7 @@ test('parallel slots resume independently; FIFO waits for the shared checkout wi
   const [a, b] = docker.starts
   expect(a.root).not.toBe(b.root)
   expect(await env.json('/api/nodes/activity?session=chat-c')).toMatchObject({ jobs: [{ state: 'queued', position: 1, running: 2, slots: 2 }] })
-  expect(await env.json('/api/nodes/activity?session=missing')).toEqual({ jobs: [] })
+  expect(await env.json('/api/nodes/activity?session=missing')).toMatchObject({ jobs: [] })
   expect(await env.json('/start', { ...input('third'), project: 'three' })).toMatchObject({ state: 'queued' })
   expect(await env.json('/start', input('last'))).toMatchObject({ state: 'queued' })
   expect(await env.json('/start', waiting)).toMatchObject({ state: 'queued' })
@@ -386,7 +407,7 @@ test('parallel slots resume independently; FIFO waits for the shared checkout wi
   await eventually(() => docker.starts.length === 5)
   docker.codes.set(docker.starts[4].name, 0)
   await env.completed('last')
-  expect(await env.json('/api/nodes/activity?session=chat-c')).toEqual({ jobs: [] })
+  expect(await env.json('/api/nodes/activity?session=chat-c')).toMatchObject({ jobs: [] })
 }, 20_000)
 
 test('a legacy single-slot node accepts a queue without exposing settings or running cancelled jobs', async () => {

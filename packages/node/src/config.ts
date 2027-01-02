@@ -1,3 +1,5 @@
+import { advertised } from '../../relay/src/capabilities'
+import { version, protocol } from './runtime.json'
 import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
@@ -148,5 +150,13 @@ export function profile(config: Config, executor: ExecutorMode = 'docker'): Prof
   const storage = config.storage.map((s): Storage => s.kind === 'volume'
     ? { id: s.id, kind: 'volume', quotaBytes: s.quotaBytes, readOnly: false }
     : { id: s.id, kind: 'directory', readOnly: true })
-  return { slots: config.maxConcurrentTasks ?? null, name: config.name, platform: process.platform, arch: process.arch, executor, environment: true, piHome: true, gpu: !!config.gpu, storage }
+  const node: Profile = { slots: config.maxConcurrentTasks ?? null, name: config.name, platform: process.platform, arch: process.arch, executor, environment: true, piHome: true, gpu: !!config.gpu, storage }
+  const channel = Bun.env.BANGENT_NODE_CHANNEL
+  node.runtime = {
+    version, protocol, launcher: Bun.env.BANGENT_NODE_LAUNCHER,
+    build: Bun.env.BANGENT_NODE_AOT ? 'aot' : Bun.main.startsWith('/$bunfs/') ? 'standalone' : 'js',
+    channel: channel === 'stable' || channel === 'preview' || channel === 'pinned' ? channel : 'manual',
+    capabilities: { ...advertised(node, true, true), 'metrics.system': 1, 'metrics.process': 1, 'runtime.drain': 1 },
+  }
+  return node
 }

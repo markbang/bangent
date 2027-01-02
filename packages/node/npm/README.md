@@ -20,6 +20,12 @@ bangent-node start
 
 **主机模式没有沙箱。** 将示例地址换成自己的 Worker，核对地址后输入 `host` 授权。命令以当前账号权限运行，可访问本地文件、凭据和网络。在「设置 → 设备与存储」生成一次性配对码，按隐藏提示粘贴，不要写入命令行参数。`start` 在前台运行。
 
+## Runtime 1.0 / 独立运行时
+
+`bangent-node status`, `capabilities`, and `doctor` show local runtime details. The npm launcher includes an offline runtime (Linux x64 glibc: Bun AOT; `BANGENT_NODE_NO_AOT=1` selects portable JS). Updates default to manual. With an authenticated recent GitHub CLI, stop the idle node and use `bangent-node update` or `bangent-node channel stable` to opt into verified runtime updates. `bangent-node rollback` restores the previous runtime and pins it. See the guide below for trust and release details.
+
+用 `bangent-node status`、`capabilities`、`doctor` 检查本机。npm 包内置离线运行时；Linux x64 glibc 默认使用 Bun AOT，可用 `BANGENT_NODE_NO_AOT=1` 切回 JS。默认手动更新。准备已登录的新版 GitHub CLI 后，等空闲停止节点，再执行 `bangent-node update`，或通过 `bangent-node channel stable` 启用带来源验证的自动更新。`bangent-node rollback` 恢复上个版本并锁定。信任策略和发布说明见下方指南。
+
 ## Concurrent jobs / 并发任务
 
 With an updated Worker, Node 0.7.0 has no default concurrency cap across projects. Automatic routing spreads jobs across compatible devices. To remove an existing limit, omit `maxConcurrentTasks` in `~/.bangent-node/config.json`, run `bangent-node check`, then restart. Jobs sharing a project queue for the same checkout. Open the summary above the chat composer to view job CPU, memory and node totals. Docker limits are per container.

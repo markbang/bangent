@@ -24,6 +24,25 @@ Replace the example address with your Worker’s HTTPS origin (no path, query or
 
 `start` and `check` initialize `~/.bangent-node/config.json` and validate the selected environment and local exports. Set `BANGENT_NODE_HOME` consistently **before** every command to use a different dedicated directory. The directory must be private (0700); the Node refuses unsafe `credentials.json` permissions (use 0600). The Worker keeps only hashes of pairing codes and bearer tokens. Do not copy the credentials to another machine or share a state directory. One foreground process per state directory; a new connection replaces the old one. Supervise `bangent-node start` under the same account with your normal service manager if desired. Start it after any required Docker engine or NAS mounts are available.
 
+## Runtime 1.0
+
+The npm package includes a launcher, Bun 1.5.0 and an offline runtime. Linux x64 glibc uses a precompiled Bun AOT program. Set `BANGENT_NODE_NO_AOT=1` to use the portable JS bundle. Other platforms and independent updates use JS. The source installer produces a standalone executable; update it by rebuilding. No new host consent is implied by an upgrade.
+
+```sh
+bangent-node status          # local process, pairing, receipts, version, channel
+bangent-node capabilities    # locally advertised operations and interface revisions
+bangent-node doctor          # while stopped; checks configuration and dependencies
+bangent-node update          # while idle and stopped; install a newer stable runtime
+bangent-node channel stable  # opt into background checks every six hours
+bangent-node rollback        # while stopped; restore the previous version and pin it
+```
+
+`--version` is the launcher version; Settings → Devices shows the connected runtime, negotiated capabilities, node usage and update policy. The private session monitor also works between jobs. The Worker negotiates protocol 1 and capability revisions, not release numbers. Legacy clients keep the existing wire format. Missing optional capabilities do not prevent execution. Unknown metrics are ignored. Idle sampling is about once a minute and active sampling about every two seconds.
+
+Updates are **manual by default**. `stable` and `preview` opt in to separate release tracks, `manual` disables background checks, `pinned` blocks upgrades. Stop the node to change channels. Update commands require a recent authenticated GitHub CLI (`gh attestation verify`). Only the local owner can set `BANGENT_NODE_RELEASE_REPO=owner/repo` to trust a different GitHub publisher. Never set this from a project. The launcher verifies GitHub provenance for that repository’s `node-runtime.yml` on `main` on GitHub-hosted runners, checks the runtime protocol, version, channel and digest, then checks the candidate in a separate process. It switches the local pointer atomically only after admission has stopped and all jobs have finished. A failed check retains the last runtime. Missing network or verifier never allows unsigned updates. If the Worker cannot acknowledge draining, restart when idle. Keep `runtime/` private alongside the pairing. Host commands run as the same OS account and can change local files; use Docker for untrusted projects.
+
+For a runtime-only release, bump `packages/node/src/runtime.json` in a reviewed PR. After green main CI run **Publish Node Runtime** on that commit with the exact version, channel and publish flag. It extracts the tested portable JS from the same CI tarball, attests the manifest and publishes `node-runtime-{stable|preview}-vX.Y.Z` without changing the Web latest release. Bootstrap or Bun updates still use the npm release process.
+
 ## Choose a device and run a job
 
 Check that the paired device is online. Auto mode prefers eligible idle nodes, then the fewest active jobs. Ties favor lower recent CPU and memory pressure, then the least recently used node. A project can override the global selection. Pin a device before selecting its storage. Automatic jobs are routed again when leaving the queue. Pinned jobs stay on their device. Running jobs never migrate.
@@ -32,7 +51,7 @@ Check that the paired device is online. Auto mode prefers eligible idle nodes, t
 
 When compatible devices are busy, Relay holds the command until dispatch (up to 64 waiting per owner). The oldest eligible jobs start first; a blocked project does not block unrelated work. Queued jobs hold no workspace lease and can be stopped from Devices and storage. At dispatch Relay removes the queued command and loads current command variables and Home resources. Never embed secrets in a command. Offline or incompatible devices cannot accept new work.
 
-**Session monitor:** above the private chat composer, open the queue position or usage summary to see active jobs, CPU and memory trends and peaks over the last minute. Sampling runs about every two seconds. History lives only in the current page. Job CPU counts one core as 100%; node CPU counts all cores as 100%. Node memory is total minus free, including cache. Host jobs estimate CPU and summed RSS by process group using `ps` (shared pages may count twice). Containers use `docker stats`. If job accounting is unavailable the monitor labels node totals separately. Legacy nodes show only status.
+**Session monitor:** above the private chat composer, open the queue position or usage summary to see active jobs, CPU and memory trends and peaks over the last minute. Sampling runs about every two seconds. Job trend history lives only in the current page. Job CPU counts one core as 100%; node CPU counts all cores as 100%. Node memory is total minus free, including cache. Host jobs estimate CPU and summed RSS by process group using `ps` (shared pages may count twice). Containers use `docker stats`. If job accounting is unavailable the monitor labels node totals separately. Nodes without metrics show only status.
 
 **Online but unable to run commands?** Refresh **Settings → Devices and storage**. Including Home resources requires `bangent-node` 0.5.0+; saved command variables require 0.3.0+. Upgrade and restart the client when idle, or select a trusted device with the required capabilities. Turning off the [optional Home mount](pi-resources.md) does not stop Pi from loading global resources. If dispatch is unconfirmed, check the original job and its effects before retrying.
 

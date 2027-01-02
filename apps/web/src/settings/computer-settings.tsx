@@ -216,6 +216,7 @@ export function ComputerSettings({ needsEnvironment, needsHome, onHomeUnsupporte
                       ? t('activity.count', { used: node.running ?? 0 })
                       : t('activity.slots', { used: node.running ?? 0, total: node.slots })),
                     node.executor === 'host' ? t('computer.host') : node.executor && 'Docker',
+                    node.runtime ? `Runtime ${node.runtime.version} · ${node.runtime.build.toUpperCase()} · ${node.runtime.channel}` : t('activity.legacy'),
                     node.platform,
                     node.arch,
                     node.gpu && 'GPU',
@@ -231,6 +232,10 @@ export function ComputerSettings({ needsEnvironment, needsHome, onHomeUnsupporte
                 </Button>
               )}
             </div>
+            {node.runtime && <p {...props(styles.note)}>
+              {node.runtime.launcher && `CLI ${node.runtime.launcher} · `}Protocol {node.runtime.protocol} · {t('activity.capabilities')}: {Object.entries(node.runtime.capabilities).map(([key, revision]) => `${key} v${revision}`).join(', ')}
+            </p>}
+            {node.metrics && <p {...props(styles.note)}>CPU {node.metrics.cpu}% · {t('activity.memory')} {bytes(node.metrics.used)} / {bytes(node.metrics.total)}</p>}
             {upgrade && node.platform && <p role="status" {...props(styles.note, styles.alert)}>{t(upgrade)}</p>}
             {placed && <p {...props(styles.note)}>{t('computer.inUse')}</p>}
             {remove === node.id && (

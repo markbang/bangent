@@ -1,3 +1,5 @@
+import { matches } from '../../relay/src/capabilities'
+import type { Capabilities } from '../../relay/src/capabilities'
 import { Monitor } from './metrics'
 import { encode, slotLimit } from '../../relay/src/wire'
 import type { Call, Entry, Launch, MachineMessage, Operation, Profile, RelayMessage } from '../../relay/src/wire'
@@ -7,7 +9,7 @@ import type { Runner } from './runner'
 
 function isMessage(message: unknown): message is RelayMessage {
   return !!message && typeof message === 'object' && 'type' in message && typeof message.type === 'string'
-    && ['welcome', 'launch', 'reply', 'stop', 'volume'].includes(message.type)
+    && ['welcome', 'drained', 'launch', 'reply', 'stop', 'volume'].includes(message.type)
 }
 
 type Pending = { call: Call; resolve: (data?: string) => void; reject: (err: Error) => void }
@@ -26,6 +28,15 @@ export class NodeClient {
   #ready = false
   readonly #active = new Map<number, LocalJob>()
   #metrics = false
+  #negotiated?: Capabilities
+  #requested = false
+  restart = false
+
+  requestRestart(): void {
+    if (!this.#ready || this.#active.size || !this.#negotiated?.['runtime.drain']) { return }
+    this.#requested = true
+    this.#send({ type: 'drain' })
+  }
   #manifest?: { project: string; token: string; files: Array<Entry> }
   #fatal = false
   #events = Promise.resolve()
@@ -37,8 +48,9 @@ export class NodeClient {
   async run(signal: AbortSignal): Promise<void> {
     let delay = 500
     let lastConnection = Date.now()
-    while (!signal.aborted && !this.#fatal) {
+    while (!signal.aborted && !this.#fatal && !this.restart) {
       const connected = await this.#connect(signal)
+      if (this.restart) { break }
       if (connected) { delay = 500; lastConnection = Date.now() }
       if (this.#fatal || Date.now() - lastConnection > 120_000) { await this.#release(false) }
       if (this.#fatal) { throw new Error('Connection revoked or replaced. Check the node pairing.') }
@@ -54,20 +66,36 @@ export class NodeClient {
     const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${this.auth.token}` } })
     this.#socket = ws
     this.#ready = false
+    this.#requested = false
     let lastPong = Date.now()
     return new Promise<boolean>((resolve) => {
       const close = () => { ws.close(1000) }
       let monitor: Monitor | undefined
       let sampling = false
+      let nextIdle = 0
       const sample = async () => {
         if (sampling || !this.#metrics || !this.#ready) { return }
-        if (!this.#active.size) { monitor = undefined; return }
+        const capabilities = this.#negotiated
+        if (!this.#active.size && (!capabilities?.['metrics.system'] || Date.now() < nextIdle)) { return }
         sampling = true
         try {
           monitor ??= new Monitor()
           const tasks = Array.from(this.#active.values()).flatMap(job => job.runner.monitored ?? [])
           const sample = await monitor.sample(tasks, this.profile.executor === 'docker')
-          if (sample && this.#socket === ws) { this.#send({ type: 'metrics', sample }) }
+          if (!sample || this.#socket !== ws) { return }
+          if (!capabilities) { this.#send({ type: 'metrics', sample }); return }
+          if (capabilities['metrics.system']) {
+            this.#send({ type: 'telemetry', scope: 'node', values: {
+              'cpu.percent': sample.cpu, 'memory.used_bytes': sample.used, 'memory.total_bytes': sample.total,
+            } })
+            nextIdle = Date.now() + 60_000
+          }
+          if (capabilities['metrics.process']) {
+            for (const task of sample.tasks) {
+              this.#send({ type: 'telemetry', scope: 'job', jobId: task.jobId,
+                values: { 'cpu.percent': task.cpu, 'memory.used_bytes': task.used } })
+            }
+          }
         } finally { sampling = false }
       }
       const accounting = setInterval(() => { void sample().catch(() => {}) }, 2000)
@@ -169,6 +197,7 @@ export class NodeClient {
   async #receive(message: RelayMessage): Promise<void> {
     if (message.type === 'welcome') {
       this.#ready = true
+      this.#negotiated = message.capabilities
       this.#metrics = message.assignments !== undefined
       const assignments = message.assignments ?? (message.active ? [message.active] : [])
       // A restart can leave sparse receipts above a newly configured limit.
@@ -190,7 +219,15 @@ export class NodeClient {
       return
     }
     if (!this.#ready) { throw new Error('Not ready') }
+    if (message.type === 'drained') {
+      if (!this.#requested || this.#active.size) { throw new Error('Unexpected update acknowledgement') }
+      this.restart = true
+      this.disconnect()
+      return
+    }
     if (message.type === 'launch') {
+      if (message.task && (message.task.kind !== 'exec' || message.task.version !== 1
+        || !matches(this.#negotiated ?? {}, message.task.requires ?? {}))) { throw new Error('Unsupported task') }
       const slot = message.slot ?? 0
       if (!Number.isSafeInteger(slot) || slot < 0 || slot >= slotLimit(this.profile.slots)) { throw new Error('Invalid slot') }
       const job = this.#active.get(slot)

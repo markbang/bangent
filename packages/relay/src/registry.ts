@@ -1,3 +1,5 @@
+import { advertised, matches, negotiate } from './capabilities'
+import type { Capabilities } from './capabilities'
 import { storageId } from './wire'
 import type { Job, Profile, Rejection, Selection, Storage } from './wire'
 
@@ -11,6 +13,8 @@ export type RecordOfJob = {
   renewed: number
   watcher?: string
   sessionId?: string
+  requires?: Capabilities
+  prefers?: Capabilities
   auto?: { environment: boolean; piHome: boolean }
   slot?: number
   gpu?: boolean
@@ -21,7 +25,7 @@ export function id(value: string): boolean {
   return typeof value === 'string' && value.length > 0 && value.length <= 256 && !/\p{Cc}/u.test(value)
 }
 
-export function parseProfile(input: Profile): Profile {
+export function parseProfile(input: Profile, batch = false, manifest = false): Profile {
   const { slots = 1 } = input
   if (slots !== null && (!Number.isSafeInteger(slots) || slots < 1)) { throw new Error('Invalid concurrency') }
   const { name, platform, arch, executor = 'docker', environment = false, piHome = false, gpu, storage } = input
@@ -39,10 +43,21 @@ export function parseProfile(input: Profile): Profile {
     }
     throw new Error('Invalid storage')
   })
-  return { slots, name, platform, arch, executor, environment, piHome, gpu, storage: stores }
+  const profile: Profile = { slots, name, platform, arch, executor, environment, piHome, gpu, storage: stores }
+  const runtime = negotiate({ ...profile, runtime: input.runtime }, batch, manifest)
+  if (runtime) {
+    const caps = runtime.capabilities
+    profile.runtime = runtime
+    profile.environment = !!caps['exec.environment']
+    profile.piHome = !!caps['home.mount']
+    profile.gpu = !!caps['exec.gpu']
+    if (!caps['exec.concurrent']) { profile.slots = 1 }
+    profile.storage = stores.filter(store => !!caps[`storage.${store.kind}`])
+  }
+  return profile
 }
 
-export type Requirements = Selection & { environment?: boolean; piHome?: boolean }
+export type Requirements = Selection & { requires?: Capabilities; prefers?: Capabilities; environment?: boolean; piHome?: boolean }
 
 // Narrow the whole pool one requirement at a time. A busy compatible device
 // must not look like an upgrade problem just because a legacy node is idle.
@@ -69,6 +84,11 @@ export function pickDevice(devices: Array<Device>, selection: Requirements, avai
   if (selection.environment) {
     pool = pool.filter(d => d.profile?.environment === true)
     if (!pool.length) { return { rejected: 'environment-version' } }
+  }
+  const required = selection.requires
+  if (required) {
+    pool = pool.filter(d => d.profile && matches(d.profile.runtime?.capabilities ?? advertised(d.profile, false, false), required))
+    if (!pool.length) { return { rejected: 'capability' } }
   }
   return availability ? availability.choose(pool) : pool[0]
 }
