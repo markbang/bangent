@@ -1,3 +1,4 @@
+import { advertised, matches, validCapabilities } from './capabilities'
 import { DurableObject } from 'cloudflare:workers'
 import { compatible, id, parseProfile, pickDevice, Registry } from './registry'
 import type { Device, RecordOfJob, Requirements } from './registry'
@@ -43,6 +44,8 @@ function attachment(ws: WebSocket): Connection {
 }
 function isMessage(value: unknown): value is MachineMessage {
   if (!value || typeof value !== 'object' || !('type' in value)) { return false }
+  if (value.type === 'drain') { return true }
+  if (value.type === 'telemetry') { return 'scope' in value && 'values' in value && !!value.values && typeof value.values === 'object' }
   if (value.type === 'metrics') { return 'sample' in value }
   if (value.type === 'hello') { return 'profile' in value }
   if (value.type === 'volumeResult') { return 'id' in value && typeof value.id === 'string' }
@@ -103,7 +106,15 @@ export class RelayDO extends DurableObject<Env> {
           task: ws && task && Date.now() - task.at < 8000 ? task : undefined,
           metrics: metrics && Date.now() - metrics.at < 8000 ? metrics : undefined }
       })
-      return json({ jobs })
+      const nodes = this.#db.devices().map(device => {
+        const ws = this.#online(device)
+        const runtime = device.profile?.runtime
+        return { id: device.id, name: device.profile?.name ?? 'Node', online: !!ws, version: runtime?.version,
+          running: running.filter(r => r.job.nodeId === device.id).length,
+          queued: queue.filter(r => r.job.nodeId === device.id).length,
+          metrics: this.#latest(device) }
+      })
+      return json({ jobs, nodes })
     }
     if (path === '/api/nodes' && method === 'GET') {
       const project = url.searchParams.get('project') ?? undefined
@@ -113,6 +124,7 @@ export class RelayDO extends DurableObject<Env> {
         id: device.id, name: 'Node', platform: '', arch: '', gpu: false, environment: false, piHome: false, storage: [], ...device.profile,
         online: !!this.#online(device), lastSeen: this.#seen(device), busy: this.#busy(device.id, running),
         running: running.filter(r => r.job.nodeId === device.id).length,
+        metrics: this.#latest(device),
       }))
       return json({ nodes, selection: this.#db.selection(project), jobs: this.#db.list(project) })
     }
@@ -185,6 +197,11 @@ export class RelayDO extends DurableObject<Env> {
   #online(device: Device): WebSocket | undefined {
     if (Date.now() - this.#seen(device) < 70_000) { return this.#socket(device) }
   }
+  #latest(device: Device) {
+    const ws = this.#online(device)
+    const metrics = ws && attachment(ws).metrics
+    return metrics && Date.now() - metrics.at < 75_000 ? metrics : undefined
+  }
   #busy(nodeId: string, running = this.#db.running()): boolean { return running.some(r => r.job.nodeId === nodeId) || this.#volumes.has(nodeId) }
 
   #slot(device: Device, project: string, needs: Pick<Selection, 'gpu' | 'storage'>, running: Array<RecordOfJob>): number | undefined {
@@ -212,13 +229,15 @@ export class RelayDO extends DurableObject<Env> {
           const info = ws && attachment(ws)
           const sample = info?.metrics
           const active = running.filter(r => r.job.nodeId === device.id).length
-          const pressure = active && sample && now - sample.at < 8000 ? Math.max(sample.cpu / 100, sample.used / sample.total) : undefined
-          return { device, active, pressure, last: info?.dispatchedAt ?? 0,
+          const pressure = sample && now - sample.at < (active ? 8000 : 75_000) ? Math.max(sample.cpu / 100, sample.used / sample.total) : undefined
+          const caps = device.profile?.runtime?.capabilities ?? (device.profile && advertised(device.profile, false, false))
+          const preferred = needs.prefers && caps ? Number(matches(caps, needs.prefers)) : 0
+          return { device, active, preferred, pressure, last: info?.dispatchedAt ?? 0,
             blocked: Number(this.#slot(device, project, needs, running) === undefined) }
         })
         const measured = candidates.filter(c => c.pressure !== undefined)
         const fallback = measured.reduce((sum, c) => sum + (c.pressure ?? 0), 0) / (measured.length || 1)
-        candidates.sort((a, b) => a.blocked - b.blocked || a.active - b.active
+        candidates.sort((a, b) => a.blocked - b.blocked || b.preferred - a.preferred || a.active - b.active
           || (a.pressure ?? fallback) - (b.pressure ?? fallback) || a.last - b.last)
         return candidates[0].device
       },
@@ -245,7 +264,12 @@ export class RelayDO extends DurableObject<Env> {
       || (input.sessionId !== undefined && !id(input.sessionId)) || (nodeId !== undefined && !id(nodeId)) || (gpu !== undefined && typeof gpu !== 'boolean')) {
       return { rejected: 'invalid-input' }
     }
-    const fingerprint = await digest(JSON.stringify([project, command, nodeId, gpu]))
+    const { requires, prefers } = input
+    if ((requires !== undefined && !validCapabilities(requires)) || (prefers !== undefined && !validCapabilities(prefers))) {
+      return { rejected: 'invalid-input' }
+    }
+    const extra = requires || prefers ? [requires, prefers] : []
+    const fingerprint = await digest(JSON.stringify([project, command, nodeId, gpu, ...extra]))
     const receipt = (): Job | Rejection | undefined => {
       const prior = this.#db.get(jobId)
       if (prior && prior.fingerprint !== fingerprint) { return { rejected: 'job-conflict' } }
@@ -260,13 +284,13 @@ export class RelayDO extends DurableObject<Env> {
     const { piHome, environment } = resources
     const defaults = this.#db.selection(project)
     if (defaults.storage.length && nodeId && nodeId !== defaults.nodeId) { return { rejected: 'storage' } }
-    const selection = { ...defaults, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu, environment: !!environment, piHome: !!piHome }
+    const selection = { ...defaults, requires, prefers, nodeId: nodeId ?? defaults.nodeId, gpu: gpu ?? defaults.gpu, environment: !!environment, piHome: !!piHome }
     const running = this.#db.running()
     const device = this.#route(project, selection, running, this.#db.devices())
     if ('rejected' in device) { return device }
     const now = Date.now()
     const job: Job = { jobId, project, nodeId: device.id, state: 'starting', createdAt: now, updatedAt: now, exitCode: null }
-    const record: RecordOfJob = { job, fingerprint, seq: 0, renewed: now, sessionId: input.sessionId, gpu: selection.gpu, storage: selection.storage }
+    const record: RecordOfJob = { job, fingerprint, requires, prefers, seq: 0, renewed: now, sessionId: input.sessionId, gpu: selection.gpu, storage: selection.storage }
     const queue = this.#db.queue()
     const slot = this.#slot(device, project, selection, running)
     if (slot === undefined || queue.some(key => this.#db.require(key).job.project === project)) {
@@ -314,7 +338,7 @@ export class RelayDO extends DurableObject<Env> {
       const { project, nodeId } = record.job
       if (seen.has(project)) { continue }
       seen.add(project)
-      const needs = { nodeId: record.auto ? null : nodeId, gpu: !!record.gpu, storage: record.storage ?? [], ...record.auto }
+      const needs = { requires: record.requires, prefers: record.prefers, nodeId: record.auto ? null : nodeId, gpu: !!record.gpu, storage: record.storage ?? [], ...record.auto }
       const device = this.#route(project, needs, running, devices)
       if ('rejected' in device) { continue }
       const slot = this.#slot(device, project, needs, running)
@@ -347,7 +371,7 @@ export class RelayDO extends DurableObject<Env> {
       const resources = ready ?? await this.#resources()
       if ('rejected' in resources) { throw new Error('Resources unavailable') }
       const { piHome, environment } = resources
-      const selection = { nodeId, gpu: !!record.gpu, storage: record.storage ?? [], environment: !!environment, piHome: !!piHome }
+      const selection = { nodeId, requires: record.requires, gpu: !!record.gpu, storage: record.storage ?? [], environment: !!environment, piHome: !!piHome }
       const device = this.#db.device(nodeId)
       const connection = device && this.#online(device)
       if (!connection || (record.slot ?? 0) >= slotLimit(device.profile?.slots) || this.#db.get(jobId)?.job.state !== 'starting') {
@@ -369,7 +393,8 @@ export class RelayDO extends DurableObject<Env> {
       this.#db.update(current)
       // Persist the assignment before the only launch. A later connection may resume, never launch.
       const manifest = delta && { token: delta.token, base, removed: delta.removed }
-      send(ws, { type: 'launch', slot: record.slot, jobId, project, files, manifest, batch: info.batch, command, gpu: selection.gpu, storage: selection.storage, environment, piHome })
+      const task = connected.profile?.runtime ? { kind: 'exec' as const, version: 1 as const, requires: record.requires } : undefined
+      send(ws, { type: 'launch', task, slot: record.slot, jobId, project, files, manifest, batch: info.batch, command, gpu: selection.gpu, storage: selection.storage, environment, piHome })
       ws.serializeAttachment({ ...attachment(ws), dispatchedAt: Date.now(), ...(manifest && { project, token: manifest.token }) })
     } catch {
       await this.#interrupt(record, 'Workspace busy or unavailable, or node disconnected during checkout')
@@ -519,17 +544,44 @@ export class RelayDO extends DurableObject<Env> {
     const device = this.#db.device(info.nodeId)
     if (!device || device.connection !== info.nonce) { ws.close(4001, 'Superseded'); return }
     if (message.type === 'hello' && !info.ready) {
-      device.profile = parseProfile(message.profile)
+      device.profile = parseProfile(message.profile, message.batch === true, message.manifest === true)
+      const capabilities = device.profile.runtime?.capabilities
       device.seen = Date.now()
       this.#db.save(device)
-      ws.serializeAttachment({ ...info, ready: true, manifest: message.manifest === true, batch: message.batch === true })
+      ws.serializeAttachment({ ...info, ready: true, manifest: capabilities ? (capabilities['fs.sync'] ?? 0) >= 2 : message.manifest === true, batch: capabilities ? !!capabilities['fs.batch'] : message.batch === true })
       const assignments = this.#db.running().filter(r => r.job.nodeId === device.id && r.version !== undefined)
         .map(r => ({ slot: r.slot ?? 0, jobId: r.job.jobId, seq: r.seq, stopping: r.job.state === 'stopping' }))
-      send(ws, { type: 'welcome', active: assignments.find(a => !a.slot) ?? null, assignments })
+      send(ws, { type: 'welcome', capabilities, active: assignments.find(a => !a.slot) ?? null, assignments })
       this.#drain()
       return
     }
     if (!info.ready || message.type === 'hello') { throw new Error('Not ready') }
+    if (message.type === 'drain') {
+      if (device.profile?.runtime?.capabilities['runtime.drain'] && !this.#busy(device.id)) {
+        // Stop admission before acknowledging. A racing reservation wins instead of being interrupted.
+        ws.serializeAttachment({ ...info, ready: false })
+        send(ws, { type: 'drained' })
+      }
+      return
+    }
+    if (message.type === 'telemetry') {
+      const caps = device.profile?.runtime?.capabilities
+      const { values, scope, jobId } = message
+      const cpu = values['cpu.percent']
+      const used = values['memory.used_bytes']
+      if (!caps || !Number.isFinite(cpu) || cpu < 0 || !Number.isSafeInteger(used) || used < 0) { return }
+      const at = Date.now()
+      if (scope === 'node' && caps['metrics.system']) {
+        const total = values['memory.total_bytes']
+        if (cpu <= 100 && Number.isSafeInteger(total) && total > 0 && used <= total) {
+          ws.serializeAttachment({ ...info, metrics: { at, cpu, used, total } })
+        }
+      } else if (scope === 'job' && caps['metrics.process'] && jobId && id(jobId) && cpu <= 1_000_000) {
+        const record = this.#db.get(jobId)
+        if (record?.job.nodeId === device.id && record.job.state === 'running') { this.#samples.set(jobId, { at, cpu, used }) }
+      }
+      return
+    }
     if (message.type === 'metrics') {
       const { cpu, used, total } = message.sample
       if (Number.isFinite(cpu) && cpu >= 0 && cpu <= 100 && Number.isSafeInteger(used) && Number.isSafeInteger(total)

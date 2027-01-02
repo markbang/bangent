@@ -1,6 +1,15 @@
 import type { Project } from './sessions'
 
+export type NodeSummary = {
+  id: string; name: string; online: boolean; running: number; queued: number; version?: string
+  metrics?: ResourceSample & { total: number }
+}
 export type Device = {
+  runtime?: {
+    version: string; protocol: number; launcher?: string; build: string; channel: string
+    capabilities: Record<string, number>
+  }
+  metrics?: ResourceSample & { total: number }
   id: string
   name: string
   platform: string

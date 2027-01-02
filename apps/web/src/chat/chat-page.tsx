@@ -1453,7 +1453,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               </div>
             ) : null}
             <AskStack asks={asks} onAnswer={answer} autoFocus={focusAsk} />
-            {deleted ? <DeletedNotice key={deleted.id} since={deleted.at} text={t('session.deleted', { title: deleted.label })} onUndo={undoDelete} onExpire={(heldFocus) => leaveNotice(heldFocus, () => trash.dismiss(deleted.id))} />
+            {deleted && deleted.id === sessionId ? null : deleted ? <DeletedNotice key={deleted.id} since={deleted.at} text={t('session.deleted', { title: deleted.label })} onUndo={undoDelete} onExpire={(heldFocus) => leaveNotice(heldFocus, () => trash.dismiss(deleted.id))} />
               : trash.goneAt === undefined ? null : <DeletedNotice key="gone" since={trash.goneAt} text={t('session.gone')} onExpire={(heldFocus) => leaveNotice(heldFocus, () => trash.setGone(false))} />}
             <div data-testid="chat-status" role={hostError || notices.some((notice) => notice.kind === 'error') ? 'alert' : 'status'} {...props(styles.footerLines)}>
               {hostError ? (

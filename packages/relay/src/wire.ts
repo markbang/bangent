@@ -1,3 +1,4 @@
+import type { Capabilities, Runtime } from './capabilities'
 export const chunkSize = 1024 * 1024
 export const batchFiles = 128
 export const batchBytes = chunkSize / 2
@@ -7,12 +8,12 @@ export type Storage = { id: string; kind: 'volume'; quotaBytes: number; readOnly
   | { id: string; kind: 'directory'; readOnly: boolean }
 // Missing on single-task clients; null explicitly opts in to dynamic slots.
 export function slotLimit(slots?: number | null): number { return slots === null ? Infinity : slots ?? 1 }
-export type Profile = { slots?: number | null; name: string; platform: string; arch: string; executor?: 'host' | 'docker'; environment?: boolean; piHome?: boolean; gpu: boolean; storage: Array<Storage> }
+export type Profile = { runtime?: Runtime; slots?: number | null; name: string; platform: string; arch: string; executor?: 'host' | 'docker'; environment?: boolean; piHome?: boolean; gpu: boolean; storage: Array<Storage> }
 export type Selection = { nodeId: string | null; gpu: boolean; storage: Array<string> }
-export type RunInput = { sessionId?: string; project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
+export type RunInput = { requires?: Capabilities; prefers?: Capabilities; sessionId?: string; project: string; jobId: string; command: string; nodeId?: string; gpu?: boolean }
 // Only definite pre-dispatch failures. An RPC exception is not proof the command didn't run.
 export type Rejection = {
-  rejected: 'invalid-input' | 'job-conflict' | 'unpaired' | 'selection' | 'offline' | 'busy' | 'gpu' | 'storage'
+  rejected: 'capability' | 'invalid-input' | 'job-conflict' | 'unpaired' | 'selection' | 'offline' | 'busy' | 'gpu' | 'storage'
     | 'home-version' | 'environment-version' | 'home-unavailable' | 'environment-unavailable'
 }
 export type Job = {
@@ -38,6 +39,7 @@ export type Volume = {
 export type VolumeRequest = Omit<Volume, 'data'> & { data?: string }
 export type PiMount = Array<{ path: string; data: string; executable: boolean }>
 export type Launch = {
+  task?: { kind: 'exec'; version: 1; requires?: Capabilities }
   slot?: number
   piHome?: PiMount
   type: 'launch'
@@ -63,10 +65,12 @@ export type Call = Operation & { jobId: string; seq: number }
 export type TaskUsage = { cpu: number; used: number }
 export type Metrics = TaskUsage & { total: number; tasks: Array<TaskUsage & { jobId: string }> }
 export type Assignment = { slot?: number; jobId: string; seq: number; stopping: boolean }
-export type MachineMessage = Call | { type: 'metrics'; sample: Metrics } | { type: 'hello'; profile: Profile; manifest?: boolean; batch?: boolean }
+export type Telemetry = { type: 'telemetry'; scope: 'node' | 'job'; jobId?: string; values: Record<string, number> }
+export type MachineMessage = Call | Telemetry | { type: 'drain' } | { type: 'metrics'; sample: Metrics } | { type: 'hello'; profile: Profile; manifest?: boolean; batch?: boolean }
   | { type: 'volumeResult'; id: string; data?: string; error?: string }
 export type RelayMessage = Launch
-  | { type: 'welcome'; active: Assignment | null; assignments?: Array<Assignment> }
+  | { type: 'drained' }
+  | { type: 'welcome'; capabilities?: Capabilities; active: Assignment | null; assignments?: Array<Assignment> }
   | { type: 'stop'; jobId: string }
   | { type: 'reply'; jobId: string; seq: number; data?: string; error?: string }
   | { type: 'volume'; id: string; request: VolumeRequest }

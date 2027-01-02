@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { open, readFile, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { version } from '../npm/package.json'
+import { version } from './runtime.json'
 import { NodeClient } from './client'
 import { credentials, defaults, loadConfig, originOf, pair, profile, savePrivate, stateDirectory } from './config'
 import { Docker, dockerJob } from './docker'
@@ -20,6 +20,9 @@ const help = `bangent-node ${version}
   bangent-node mode host|docker     ${msg('Change execution mode on a stopped node', '停止节点后切换执行模式')}
 
   ${msg('For container isolation: run bangent-node setup --docker and add --docker to pair.', '需要容器隔离时，运行 bangent-node setup --docker，并在配对命令后加 --docker。')}
+  bangent-node status | capabilities | doctor
+  bangent-node channel manual|stable|preview|pinned   (npm)
+  bangent-node update | rollback                      (npm)
   --version, -v    --help, -h`
 
 async function readCode(): Promise<string> {
@@ -56,6 +59,7 @@ async function lock(home: string): Promise<() => Promise<void>> {
   return () => rm(path, { force: true })
 }
 
+let restart = false
 let failure = help
 function allowHost(origin: string, explicit: boolean): void {
   process.stderr.write(msg(
@@ -71,18 +75,33 @@ async function main(): Promise<void> {
   const args = Bun.argv.slice(2)
   const [command, value, flag] = args
   if (!args.length || command === '--help' || command === '-h') { process.stdout.write(`${help}\n`); return }
-  if (command === '--version' || command === '-v') { process.stdout.write(`${version}\n`); return }
+  if (command === '--version' || command === '-v' || command === '--runtime-version') { process.stdout.write(`${version}\n`); return }
   if (command === '--supervise' && args.length === 2) { return supervise(await stateDirectory(), value, { host: hostJob, docker: dockerJob }) }
   const valid = (command === 'pair' && value && (!flag || flag === '--docker' || flag === '--allow-host'))
     || (command === 'mode' && ((value === 'host' && (!flag || flag === '--allow-host')) || (value === 'docker' && !flag)))
     || (command === 'setup' && (!value || value === '--docker') && !flag)
-    || ((command === 'start' || command === 'check') && args.length === 1)
+    || (['start', 'check', 'status', 'capabilities', 'doctor'].includes(command) && args.length === 1)
   if (!valid || args.length > 3) { throw new Error(help) }
   failure = msg('Use a non-root account on Linux, macOS or WSL2 with a dedicated writable BANGENT_NODE_HOME.',
     '请使用 Linux、macOS 或 WSL2 的非 root 账号，并确保 BANGENT_NODE_HOME 是专用可写目录。')
   if (process.platform !== 'linux' && process.platform !== 'darwin') { throw new Error('Unsupported platform') }
   const home = await stateDirectory()
   failure = msg('Check node.pid; only one node process may use a state directory.', '请检查 node.pid，每个状态目录只能运行一个节点进程。')
+  if (command === 'status' || command === 'capabilities') {
+    failure = msg('Check node configuration and pairing.', '请检查节点配置和配对。')
+    const config = await loadConfig(home)
+    const auth = await Bun.file(join(home, 'credentials.json')).exists() ? await credentials(home) : undefined
+    const node = profile(config, auth?.executor ?? 'host')
+    const active = (await readdir(home)).filter(file => /^active(-\d+)?\.json$/.test(file)).length
+    const pid = Number(await Bun.file(join(home, 'node.pid')).text().catch(() => ''))
+    let running = false
+    if (Number.isSafeInteger(pid) && pid > 1) { try { process.kill(pid, 0); running = true } catch { /* stale receipt */ } }
+    process.stdout.write(JSON.stringify(command === 'capabilities' ? node.runtime?.capabilities : {
+      runtime: node.runtime, executor: node.executor, paired: !!auth, running, active, slots: node.slots,
+      updatePending: await Bun.file(join(home, 'runtime/pending.json')).exists(),
+    }, null, 2) + '\n')
+    return
+  }
   const unlock = await lock(home)
   try {
     const path = join(home, 'credentials.json')
@@ -128,6 +147,10 @@ async function main(): Promise<void> {
       failure = msg('Host mode requires an executable /bin/bash.', '主机模式需要可执行的 /bin/bash。')
       await executor.verify()
     }
+    if (command === 'doctor') {
+      process.stdout.write(`Runtime ${version} · ${process.platform}/${process.arch} · Bun ${Bun.version}\n`)
+      process.stdout.write(`Pairing: ${auth ? 'configured' : 'not paired'} · gh: ${Bun.which('gh') ? 'available' : 'not installed'} · ps: ${Bun.which('ps') ? 'available' : 'not installed'}\n`)
+    }
     if (command !== 'start' || !auth) {
       process.stdout.write(msg(`Configuration and ${mode} environment OK.\n`, `配置和 ${mode} 环境检查通过。\n`))
       return
@@ -141,11 +164,39 @@ async function main(): Promise<void> {
     const detach = () => { shutdown.abort() }
     process.once('SIGINT', detach)
     process.once('SIGTERM', detach)
-    try { await node.run(shutdown.signal) } finally {
+    const auto = ['stable', 'preview'].includes(Bun.env.BANGENT_NODE_CHANNEL ?? '')
+    const boot = Bun.env.BANGENT_NODE_BOOT
+    const js = Bun.env.BANGENT_NODE_JS
+    let nextCheck = 0
+    let checking = false
+    const poll = async () => {
+      if (!auto || !boot || !js || shutdown.signal.aborted) { return }
+      if (Date.now() >= nextCheck) {
+        nextCheck = Date.now() + 6 * 60 * 60_000
+        const stage = Bun.spawn([js, boot, '--stage'], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', timeout: 120_000 })
+        if (await stage.exited !== 0) { process.stderr.write('Runtime update unavailable. Keeping installed version.\n') }
+      }
+      if (await Bun.file(join(home, 'runtime/pending.json')).exists()) { node.requestRestart() }
+    }
+    const check = () => {
+      if (checking) { return }
+      checking = true
+      void poll().catch(() => {}).finally(() => { checking = false })
+    }
+    const timer = auto ? setInterval(check, 60_000) : undefined
+    if (auto) { check() }
+    try {
+      await node.run(shutdown.signal)
+      restart = node.restart && !shutdown.signal.aborted
+    } finally {
+      if (timer) { clearInterval(timer) }
       process.off('SIGINT', detach)
       process.off('SIGTERM', detach)
     }
   } finally { await unlock() }
+  const js = Bun.env.BANGENT_NODE_JS
+  const boot = Bun.env.BANGENT_NODE_BOOT
+  if (restart && js && boot && process.execve) { process.execve(js, [js, boot, 'start'], Bun.env) }
 }
 
 await main().catch(() => { process.stderr.write(`${failure}\n`); process.exitCode = 1 })

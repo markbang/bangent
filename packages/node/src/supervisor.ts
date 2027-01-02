@@ -44,7 +44,7 @@ export abstract class Supervisor implements Executor {
     }
     await savePrivate(join(dir, 'status.json'), { at: Date.now(), length: 0, tail: '' })
     await writeFile(join(dir, 'lease'), '', { flag: 'wx' })
-    const entry = Bun.main.startsWith('/$bunfs/') ? [] : ['--no-install', '--no-env-file', '--config=/dev/null', Bun.main]
+    const entry = Bun.env.BANGENT_NODE_AOT ? ['--aot-program-file', Bun.env.BANGENT_NODE_AOT] : Bun.main.startsWith('/$bunfs/') ? [] : ['--no-install', '--no-env-file', '--config=/dev/null', Bun.main]
     const { HOME, USER, LOGNAME, LANG, LC_ALL, PATH, TMPDIR, SHELL } = Bun.env
     const { DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, DOCKER_TLS, DOCKER_TLS_VERIFY, DOCKER_CERT_PATH, XDG_RUNTIME_DIR } = Bun.env
     const docker = this.mode === 'docker' ? { DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, DOCKER_TLS, DOCKER_TLS_VERIFY, DOCKER_CERT_PATH, XDG_RUNTIME_DIR } : {}

@@ -73,7 +73,11 @@ export class Monitor {
     const cpu = previous && current.total > previous.total ? 100 * (1 - (current.idle - previous.idle) / (current.total - previous.total)) : undefined
     const total = totalmem()
     const usageByJob: Metrics['tasks'] = []
-    if (!tasks.length) { return }
+    if (!tasks.length) {
+      this.groups.clear()
+      if (cpu !== undefined) { return { cpu: Math.round(cpu * 10) / 10, total, used: total - freemem(), tasks: [] } }
+      return
+    }
     try {
       if (docker) {
         if (cpu === undefined) { return }

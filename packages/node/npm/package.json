@@ -1,6 +1,6 @@
 {
   "name": "bangent-node",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "description": "Run jobs from your own Bangent Worker on this device, natively or in Docker.",
   "license": "MIT",
   "repository": {
@@ -13,10 +13,10 @@
   "engines": { "node": "^22.19.0 || >=24.0.0" },
   "os": ["linux", "darwin"],
   "cpu": ["x64", "arm64"],
-  "bin": { "bangent-node": "bin.cjs" },
-  "files": ["bin.cjs", "dist/cli.js", "dist/LICENSE"],
+  "bin": { "bangent-node": "bin.mjs" },
+  "files": ["bin.mjs", "runtime.mjs", "dist"],
   "scripts": {
-    "prepack": "bun build --target=bun ../src/cli.ts --outfile dist/cli.js && cp ../../../LICENSE dist/LICENSE"
+    "prepack": "bun ../build.ts"
   },
   "optionalDependencies": {
     "@oven/bun-darwin-aarch64": "1.5.0",
