@@ -15,6 +15,12 @@ Omit `project` on start to inherit the caller's project. Omit `sessionId` on a t
 
 新建时省略 `project` 会沿用当前项目；操作已有 Chat 时省略 `sessionId` 表示当前 Chat。`session.start` 返回网页相对链接，不等待回答完成；用 `session.read` 查看 `running` 和 `reply`。如果新建后配置或发送失败，错误会给出已有 Chat 的 ID，重试前先查看它。项目信任和扩展弹窗仍在网页里确认。
 
+## Cloudflare
+
+Private Chats use the same SDK via internal Durable Object RPC, not a browser login or a public bearer key. Use Settings for provider changes. The separate `upload` tool, shell credentials and standalone connection instructions below apply to the Bun deployment, not the Worker.
+
+Cloudflare 私聊通过内部 Durable Object RPC 调用同一套 SDK，不需要浏览器登录凭据或公开的 API Key。请在设置中管理提供商。以下独立 `upload` 工具、命令凭据和本地 Pi 连接说明适用于 Bun 部署，不适用于 Worker。
+
 ## Upload
 
 Hosted Chats also load an `upload` tool: `{"path":"out/report.pdf","expire":86400}` stores the file on [tmpfiles.org](https://tmpfiles.org/) and returns a direct link to it. The link is public to anyone who has it. Files are deleted after `expire` seconds (default 3600, at most 172800) and may be at most 100 MB. In a hosted Chat the path is read from the sandbox.

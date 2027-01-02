@@ -20,10 +20,10 @@ export function platformOrigin(value: string): string {
   return url.origin
 }
 
-const actions = ['platform.inspect', 'project.list', 'project.create', 'session.list', 'session.create', 'session.start', 'session.read', 'session.send', 'session.stop', 'session.rename', 'session.delete', 'session.setProject', 'session.models', 'session.setModel', 'session.setThinking', 'session.commands', 'session.compact', 'session.forkPoints', 'session.fork', 'session.clone', 'session.draft', 'session.files', 'session.recentFiles', 'session.preview', 'session.bash', 'attachment.upload', 'settings.read', 'settings.setModel', 'settings.setProvider', 'settings.removeProvider', 'settings.setModelOverrides'] as const
+export const platformActions = ['platform.inspect', 'project.list', 'project.create', 'session.list', 'session.create', 'session.start', 'session.read', 'session.send', 'session.stop', 'session.rename', 'session.delete', 'session.setProject', 'session.models', 'session.setModel', 'session.setThinking', 'session.commands', 'session.compact', 'session.forkPoints', 'session.fork', 'session.clone', 'session.draft', 'session.files', 'session.recentFiles', 'session.preview', 'session.bash', 'attachment.upload', 'settings.read', 'settings.setModel', 'settings.setModelOverrides'] as const
 const string = Type.Optional(Type.String())
-const parameters = Type.Object({
-  action: Type.Enum(actions), sessionId: Type.Optional(Type.String({ description: 'Target Chat; defaults to the calling Chat.' })),
+export const platformFields = {
+  sessionId: Type.Optional(Type.String({ description: 'Target Chat; defaults to the calling Chat.' })),
   project: Type.Optional(Type.String({ description: 'Project ID for create/start/setProject, or name for project.create.' })),
   model: Type.Optional(Type.Object({ provider: Type.String(), id: Type.String() })), thinking: string,
   prompt: Type.Optional(Type.String({ description: 'Required first message for session.start.' })),
@@ -31,7 +31,11 @@ const parameters = Type.Object({
   behavior: Type.Optional(Type.Enum(['followUp', 'steer'] as const)), attachments: Type.Optional(Type.Array(Type.String())),
   history: Type.Optional(Type.Integer({ minimum: 0, maximum: 100, description: 'Recent messages to read (default: latest assistant text only).' })),
   entryId: string, filename: string, mediaType: string, base64: Type.Optional(Type.String({ description: 'File bytes for attachment.upload, not a server file path.' })),
-  provider: string, config: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: 'Provider config (preserves key), or model overrides.' })),
+  config: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: 'Provider config (preserves key), or model overrides.' })),
+}
+const parameters = Type.Object({
+  action: Type.Enum([...platformActions, 'settings.setProvider', 'settings.removeProvider'] as const),
+  ...platformFields, provider: string,
 }, { additionalProperties: false })
 
 function required<T>(value: T | undefined, field: string): T {
@@ -51,7 +55,18 @@ function isJsonObject(value: NonNullable<Static<typeof parameters>['config']>): 
 
 export function createBangentExtension(connection: PlatformConnection) {
   const baseUrl = platformOrigin(connection.baseUrl)
-  return (pi: ExtensionAPI) => pi.registerTool({
+  return (pi: ExtensionAPI) => pi.registerTool(platformTool(connection.context, signal => ({
+    baseUrl, fetch(input, init) {
+      const headers = new Headers(init.headers)
+      headers.set('authorization', `Bearer ${connection.apiKey}`)
+      return (connection.fetch ?? globalThis.fetch)(input, { ...init, headers, signal, redirect: 'error' })
+    },
+  })))
+}
+
+/** The SDK and Durable hosts supply their own authenticated transport. */
+export function platformTool(contextForCall: PlatformConnection['context'], transport: (signal?: AbortSignal) => ClientOptions) {
+  return {
     name: 'bangent', label: 'bangent', parameters,
     description: 'Operate ordinary bangent Chats, projects and settings. Inspect context, start a Chat with a prompt and optional model/thinking, send follow-ups to an existing Chat, or read its reply. Links open in the web app. Starting a run does not wait for completion.',
     promptSnippet: 'Operate bangent Chats, projects and settings through the platform API.',
@@ -61,14 +76,10 @@ export function createBangentExtension(connection: PlatformConnection) {
       'Use bangent session.start for a new Chat; omit project to use the current project. Return its web link. Starting a Chat does not wait for its reply.',
       'To continue an existing Chat, use bangent session.send with its sessionId, then session.read to check its reply. In a hosted Chat, omitting sessionId targets the calling Chat.',
     ],
-    async execute(_callId, p, signal) {
-      const client = createClient({ baseUrl, fetch(input, init) {
-        const headers = new Headers(init.headers)
-        headers.set('authorization', `Bearer ${connection.apiKey}`)
-        return (connection.fetch ?? globalThis.fetch)(input, { ...init, headers, signal, redirect: 'error' })
-      } })
+    async execute(_callId: string, p: Static<typeof parameters>, signal?: AbortSignal) {
+      const client = createClient(transport(signal))
       const s = client.sessions
-      const context = connection.context()
+      const context = contextForCall()
       const id = () => required(p.sessionId ?? context.sessionId, 'sessionId')
       const text = () => required(p.text, 'text')
       const model = () => required(p.model, 'model')
@@ -145,7 +156,7 @@ export function createBangentExtension(connection: PlatformConnection) {
       }
       try {
         const result = await run()
-        return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} }
+        return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], details: {} }
       } catch (error) {
         if (error instanceof ApiError) {
           throw new Error(`${error.code} (${error.status}): ${error.message}`, { cause: error })
@@ -153,7 +164,7 @@ export function createBangentExtension(connection: PlatformConnection) {
         throw error
       }
     },
-  })
+  }
 }
 
 export { createUploadExtension } from './upload'

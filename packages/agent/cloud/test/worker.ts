@@ -10,6 +10,7 @@ type Snapshot = Configuration & { revision: string }
 type TestEnv = Omit<Env, 'COMPUTER'> & { RUNTIMES: DurableObjectNamespace<RuntimeDO>; COMPUTER: DurableObjectNamespace<ComputerDO> }
 
 export class ComputerDO extends DurableObject implements Computer {
+  async platform(): Promise<Response> {throw new Error('Use the full Worker fixture for platform calls.')}
   async changeDefault(id: string, change: Parameters<Computer['changeDefault']>[1]) {await this.ctx.storage.put(`pref:${id}`, change)}
   async saveBrief(id: string, previous: string, body: string) {await this.ctx.storage.put(`brief:${id}`, { previous, body })}
   async configure(settings: Configuration) {

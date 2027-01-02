@@ -33,6 +33,10 @@ description: 审查代码改动的回归风险
 
 **设备挂载可选。** 不使用设备也能加载资源。在全局作用范围开启「在执行设备上挂载」前，将所有候选设备升级到 `bangent-node` 0.5.0+（未发布时可从源码安装）。所有项目的新命令会收到 `$BANGENT_HOME`，可用 `ls "$BANGENT_HOME/.pi/agent/skills"` 验证。只镜像技能目录（含脚本）、提示词和全局指令，不镜像模型、认证、扩展代码或 settings.json。最多 256 个文件，含路径共 1 MiB；超限、源文件不可用或无兼容设备时不启动任务。Docker 只读，主机为一次性副本，不写回；不会覆盖真实 `$HOME`。只给可信项目和设备开启。**在 Home 项目本身运行命令仍然检出整个项目。**
 
+## 内置平台工具
+
+Cloudflare 私聊默认提供 [`bangent`](platform-client.md)，不需要安装扩展、配置 API Key 或连接执行设备。可以直接说「在当前项目新建一个对话，让它检查测试覆盖，给我链接」。`session.start` 默认沿用当前项目，`session.send` 可追问，`session.read` 查看进度和回复。共享、归档对话不能发起平台调用。提供商配置和密钥仍由用户在设置中管理。
+
 ## 三个内置兼容适配器
 
 在**设置 → Pi 扩展**中搜索、勾选。默认全局生效，也可为可信项目单独设置；取消项目覆盖可恢复跟随全局。开关写入对应 `settings.json` 的 `bangentExtensions`，例如 `{"bangentExtensions":{"pi-web-access":true,"pi-background-tasks":false}}`。也识别 `packages` 中的 `npm:包名`（包括带版本的字符串），以及 `extensions/包名.ts`、`extensions/包名/index.js` 或 `extensions/包名/package.json`。只有下列三个名字会选中内置实现；显式开关优先，`null` 跟随全局。**不会执行文件中的代码、安装 npm、运行上游代理，也不保证完整的 CLI、TUI 或插件 API 兼容性。** 目录中的其他文件只列出路径。
